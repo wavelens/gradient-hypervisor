@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
-    gradient.url = "github:wavelens/gradient/v2.0.1";
+    gradient.url = "github:wavelens/gradient/v2.1.1";
   };
 
   outputs = { self, nixpkgs, crane, gradient }: let
