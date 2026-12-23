@@ -8,6 +8,9 @@ use url::Url;
 pub mod pod_options;
 use pod_options::PodOptions;
 
+const NAME_RULE: &str =
+    "Names use only a-z, 0-9 and -, up to 63 characters and never start or end with -.";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -239,7 +242,24 @@ impl TryFrom<ConnectionFields> for Connection {
     fn try_from(fields: ConnectionFields) -> anyhow::Result<Connection> {
         let name = fields.name;
         if !is_lowercase_name(&name) {
-            bail!("connection name {name:?} may only hold a-z, 0-9 and -");
+            bail!("connection name {name:?} is invalid. {NAME_RULE}");
+        }
+
+        for (option, entries) in [
+            ("workerSubstituters", &fields.worker_substituters),
+            (
+                "workerTrustedPublicKeys",
+                &fields.worker_trusted_public_keys,
+            ),
+        ] {
+            if entries
+                .iter()
+                .any(|entry| entry.contains(char::is_whitespace))
+            {
+                bail!(
+                    "connection {name}: {option}: Use separate entries, with no spaces or newlines."
+                );
+            }
         }
 
         let launcher = match (fields.github_actions, fields.kubernetes) {
@@ -290,7 +310,7 @@ impl Kubernetes {
         }
 
         if let Some(label) = self.pools.keys().find(|label| !is_lowercase_name(label)) {
-            bail!("connection {connection}: pool name {label:?} may only hold a-z, 0-9 and -");
+            bail!("connection {connection}: pool name {label:?} is invalid. {NAME_RULE}");
         }
 
         if let Some((label, _)) = self.pools.iter().find(|(_, pool)| pool.max_jobs == 0) {
@@ -321,7 +341,9 @@ impl Pool {
 }
 
 fn is_lowercase_name(name: &str) -> bool {
-    !name.is_empty()
+    (1..=63).contains(&name.len())
+        && !name.starts_with('-')
+        && !name.ends_with('-')
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -365,7 +387,10 @@ mod tests {
 
     #[test]
     fn config_rejects_names_outside_the_url_safe_set() {
-        assert!(error_of(&connection("Team_A", GITHUB)).contains("may only hold"));
+        let too_long = "a".repeat(64);
+        for name in ["Team_A", "team-", "-team", "", &too_long] {
+            assert!(error_of(&connection(name, GITHUB)).contains("connection name"));
+        }
     }
 
     #[test]
@@ -509,5 +534,16 @@ mod tests {
         let zero = raw.replace("{\"listen\"", "{\"catchUpInterval\":0,\"listen\"");
         let error = Config::parse(&zero).unwrap_err().to_string();
         assert!(error.contains("catchUpInterval"), "{error}");
+    }
+
+    #[test]
+    fn cache_entries_with_white_space_are_refused() {
+        for option in ["workerSubstituters", "workerTrustedPublicKeys"] {
+            let entry = connection("a", KUBERNETES).replace(
+                "\"name\":\"a\"",
+                &format!(r#""name":"a","{option}":["https://a.example.com\\nsandbox = false"]"#),
+            );
+            assert!(error_of(&entry).contains(option), "{option}");
+        }
     }
 }
