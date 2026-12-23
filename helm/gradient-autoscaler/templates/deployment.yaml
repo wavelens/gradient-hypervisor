@@ -20,6 +20,7 @@ spec:
         checksum/config: {{ include "gradient-autoscaler.config" . | sha256sum }}
     spec:
       serviceAccountName: {{ $fullname }}
+      automountServiceAccountToken: {{ include "gradient-autoscaler.workerNamespaces" . | fromJsonArray | empty | not }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -29,6 +30,8 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: autoscaler
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -70,15 +73,15 @@ spec:
             sources:
               {{- range $name, $connection := .Values.connections }}
               - secret:
-                  name: {{ $connection.apiKeySecret.name }}
+                  name: {{ required (printf "connection %s: apiKeySecret.name" $name) ($connection.apiKeySecret).name }}
                   items:
-                    - key: {{ $connection.apiKeySecret.key }}
+                    - key: {{ required (printf "connection %s: apiKeySecret.key" $name) ($connection.apiKeySecret).key }}
                       path: {{ $name }}/api-key
               {{- with $connection.githubActions }}
               - secret:
-                  name: {{ .tokenSecret.name }}
+                  name: {{ required (printf "connection %s: githubActions.tokenSecret.name" $name) (.tokenSecret).name }}
                   items:
-                    - key: {{ .tokenSecret.key }}
+                    - key: {{ required (printf "connection %s: githubActions.tokenSecret.key" $name) (.tokenSecret).key }}
                       path: {{ $name }}/github-token
               {{- end }}
               {{- end }}
