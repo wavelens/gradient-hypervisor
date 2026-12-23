@@ -29,7 +29,7 @@ sha2               = { version = "0.10", default-features = false }
 sqlx               = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tempfile           = { version = "3.27", default-features = false }
 thiserror          = { version = "2.0", default-features = false }
-time               = { version = "0.3", default-features = false, features = ["std"] }
+time               = { version = "0.3", default-features = false, features = ["std", "parsing", "serde-well-known"] }
 tokio              = { version = "1.52", default-features = false, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tower              = { version = "0.5", default-features = false, features = ["util"] }
 tracing            = { version = "0.1", default-features = false, features = ["std", "attributes"] }

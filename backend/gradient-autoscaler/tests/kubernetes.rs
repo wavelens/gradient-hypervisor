@@ -76,7 +76,7 @@ fn pod(name: &str, phase: &str, waiting: Option<&str>) -> ResponseTemplate {
     };
     ResponseTemplate::new(200).set_body_json(json!({
         "metadata": { "name": name, "uid": "uid-1" },
-        "status": { "phase": phase, "containerStatuses": [{ "state": state }] },
+        "status": { "phase": phase, "startTime": "2026-12-22T10:00:00Z", "containerStatuses": [{ "state": state }] },
     }))
 }
 

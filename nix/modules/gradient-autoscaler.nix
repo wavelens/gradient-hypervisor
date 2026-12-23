@@ -261,6 +261,15 @@ let
         description = "Names of the secrets in the namespace used to pull {option}`${option "kubernetes.image"}`.";
       };
 
+      finishBuildsSeconds = mkOption {
+        type = types.ints.unsigned;
+        default = 21600;
+        description = ''
+          The number of seconds the pod can run after {option}`${option "maxLifetime"}` to complete build jobs.
+          Kubernetes can then stop the pod.
+        '';
+      };
+
       pools = mkOption {
         type = types.attrsOf (types.submodule poolOptions);
         example = literalExpression ''
@@ -395,7 +404,7 @@ let
       };
     } else {
       kubernetes = {
-        inherit (connection.kubernetes) apiServer caFile namespace image imagePullSecrets pools;
+        inherit (connection.kubernetes) apiServer caFile namespace image imagePullSecrets finishBuildsSeconds pools;
         tokenFile = "${credentialsDir}/${name}-kubernetes-token";
       };
     };

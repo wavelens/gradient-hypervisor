@@ -99,6 +99,8 @@ pub struct Kubernetes {
     pub image: String,
     #[serde(default)]
     pub image_pull_secrets: Vec<String>,
+    #[serde(default = "default_finish_builds_seconds")]
+    pub finish_builds_seconds: u64,
     pub pools: BTreeMap<String, Pool>,
 }
 
@@ -183,6 +185,10 @@ fn default_idle_timeout() -> u64 {
 
 fn default_max_lifetime() -> u64 {
     18000
+}
+
+fn default_finish_builds_seconds() -> u64 {
+    21600
 }
 
 fn default_pool_max_jobs() -> u32 {
