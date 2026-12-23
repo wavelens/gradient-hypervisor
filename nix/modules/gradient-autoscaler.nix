@@ -41,7 +41,7 @@ let
       workerFlake = mkOption {
         type = types.nullOr types.str;
         default = null;
-        example = "github:wavelens/gradient/v2.0.0#gradient";
+        example = "github:wavelens/gradient/v2.1.1#gradient";
         description = ''
           Flake reference of the package providing {command}`gradient-worker` on the runner.
           `null` picks the release tag matching the version the Gradient server reports.
@@ -228,6 +228,7 @@ let
         description = ''
           Path to a file holding a bearer token for a service account that may create, read, list and delete
           pods and create secrets in {option}`${option "kubernetes.namespace"}`.
+          The service reads this file once at startup. Restart the service after changing the token.
         '';
       };
 
@@ -248,7 +249,7 @@ let
 
       image = mkOption {
         type = types.str;
-        example = "registry.example.com/gradient-worker:2.0.0";
+        example = "registry.example.com/gradient-worker:2.1.1";
         description = ''
           Container image of the worker pods, for example built from the `gradient-worker-image` package.
           Match its Gradient version to the server.
@@ -280,7 +281,8 @@ let
         '';
         description = ''
           Kinds of worker pods the service may start.
-          The attribute name names the pool and may only hold `a-z`, `0-9` and `-`.
+          The attribute name names the pool.
+          Names use only `a-z`, `0-9` and `-`, up to 63 characters and never start or end with `-`.
         '';
       };
     };
@@ -480,7 +482,8 @@ in
       '';
       description = ''
         Connections between a Gradient team and the place its workers start.
-        The attribute name names the connection and may only hold `a-z`, `0-9` and `-`.
+        The attribute name names the connection.
+        Names use only `a-z`, `0-9` and `-`, up to 63 characters and never start or end with `-`.
       '';
     };
   };
