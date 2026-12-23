@@ -5,7 +5,10 @@ use crate::service::ConnectionService;
 use crate::state::{Launch, LaunchState};
 use reqwest::StatusCode;
 use std::collections::HashSet;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
+
+pub const MAX_MACHINE_WAIT: Duration = Duration::minutes(30);
 
 pub async fn finish_launch(svc: &ConnectionService, launch: &Launch) -> anyhow::Result<()> {
     let Some(launch) = svc.state.launch(&svc.conn.name, launch.id).await? else {
@@ -28,25 +31,33 @@ pub async fn finish_launch(svc: &ConnectionService, launch: &Launch) -> anyhow::
     Ok(())
 }
 
-pub async fn finish_launch_cancellation(
-    svc: &ConnectionService,
-    launch: &Launch,
-) -> anyhow::Result<()> {
-    svc.launcher.cancel(launch).await?;
-    delete_worker(svc, launch).await?;
-    svc.state.finish_cancel(launch.id).await?;
-    tracing::info!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelled unneeded launch");
+pub async fn finish_launch_cancellation(svc: &ConnectionService, id: Uuid) -> anyhow::Result<()> {
+    let Some(launch) = svc.state.launch(&svc.conn.name, id).await? else {
+        return Ok(());
+    };
+
+    svc.launcher.cancel(&launch).await?;
+    delete_worker(svc, &launch).await?;
+    let waited = OffsetDateTime::now_utc() - launch.dispatched_at;
+    let outcome = if waited > MAX_MACHINE_WAIT {
+        LaunchState::Failed
+    } else {
+        LaunchState::Cancelled
+    };
+    svc.state.finish_cancel(launch.id, outcome).await?;
+    tracing::info!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelled launch");
     Ok(())
 }
 
 pub async fn register_worker_for_launch(
     svc: &ConnectionService,
     launch_id: Uuid,
-    display_name: &str,
+    source: &str,
 ) -> anyhow::Result<Option<RegisteredWorker>> {
     let (gradient, team) = (&svc.gradient, &svc.conn.team);
+    let display_name = format!("{source}-{launch_id}");
     let worker = gradient
-        .register_team_worker(team, display_name, svc.conn.worker_capabilities)
+        .register_team_worker(team, &display_name, svc.conn.worker_capabilities)
         .await?;
     let saved = svc.state.set_worker_if_open(launch_id, worker.id).await;
     if matches!(saved, Ok(true)) {
@@ -70,6 +81,26 @@ pub async fn delete_worker(svc: &ConnectionService, launch: &Launch) -> anyhow::
         Err(error) if status_of(&error) != Some(StatusCode::NOT_FOUND) => Err(error),
         _ => Ok(()),
     }
+}
+
+pub async fn delete_leftover_launch_workers(svc: &ConnectionService) -> anyhow::Result<()> {
+    for worker in svc.gradient.team_workers(&svc.conn.team).await? {
+        let name = &worker.display_name;
+        let id_start = name.len().saturating_sub(uuid::fmt::Hyphenated::LENGTH);
+        let Some(launch_id) = name.get(id_start..).and_then(|id| id.parse().ok()) else {
+            continue;
+        };
+        let launch = svc.state.launch(&svc.conn.name, launch_id).await?;
+        if launch.is_some_and(|launch| launch.state > LaunchState::Cancelling) {
+            let leftover = worker.worker_id.parse()?;
+            svc.gradient
+                .delete_team_worker(&svc.conn.team, leftover)
+                .await?;
+            tracing::info!(connection = %svc.conn.name, worker = name, "Removed team workers left over from finished launches");
+        }
+    }
+
+    Ok(())
 }
 
 pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result<HashSet<Uuid>> {

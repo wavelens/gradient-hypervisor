@@ -74,8 +74,8 @@ pub async fn swap(
         return Err(SwapError::AlreadySwapped);
     }
 
-    let display_name = format!("gha-{}-{}", claims.run_id, claims.run_attempt);
-    let worker = match register_worker_for_launch(svc, launch.id, &display_name).await {
+    let source = format!("gha-{}", claims.run_id);
+    let worker = match register_worker_for_launch(svc, launch.id, &source).await {
         Ok(worker) => worker.ok_or(SwapError::UnknownLaunch)?,
         Err(error) => {
             svc.state.unmark_swapped(launch.id).await?;

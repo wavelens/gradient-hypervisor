@@ -11,14 +11,14 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 - Workers exit after `idleTimeout` seconds without a job or after `maxLifetime` seconds. A worker that has not started yet is stopped again once its demand is gone.
 - Runs or pods that can't get a machine within 30 minutes stop and count as failures.
 - The service deletes the team worker of a launch after the launch ends, and only deletes workers it registered.
-- Two launches of one runner label or pool that end without their worker connecting within 30 minutes pause that label for 10 minutes.
+- Two consecutive failed launches on the same runner label or pool pause that label for 10 minutes. Launches that end before the worker connection are failures.
 
 ### Kubernetes
 
 - Each pool in `kubernetes.pools` is one kind of worker pod with its system, features, job slots, resources, node selector and tolerations. Workers report exactly the system and the features of their pool.
 - `maxJobs` sets the worker's concurrent build slots. A value of zero is rejected during configuration loading.
 - For each launch, the service registers a team worker and creates the pod `gradient-worker-<launch id>` with `restartPolicy: Never`. The worker token goes into a Secret of the same name that the pod owns, so deleting the pod deletes the token.
-- Pods that exit, fail, or can't pull their image for two minutes end a launch. The service deletes them afterwards.
+- Pods end their launch on exit, on failure, or when the pod still can't pull the image 2 minutes after start. The service then deletes the pod.
 - Workers accept no new work at `maxLifetime` expiry and finish running builds. Kubernetes can stop the pod another `finishBuildsSeconds` seconds later (6 hours by default).
 - The service needs `create`, `get`, `list` and `delete` on pods and `create` on secrets in the worker namespace.
 - Builds run as separate users. They can't read the worker token. Builds require a Nix sandbox, but most clusters only allow one in pods that have `privileged`. Builds fail without a sandbox. Set `sandboxFallback` on the pool to allow those builds.

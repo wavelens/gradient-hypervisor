@@ -99,7 +99,7 @@ async fn cancel(svc: &ConnectionService, launch: &Launch) {
         }
     }
 
-    if let Err(error) = finish_launch_cancellation(svc, launch).await {
+    if let Err(error) = finish_launch_cancellation(svc, launch.id).await {
         tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelling launch: {error:#}");
     }
 }
