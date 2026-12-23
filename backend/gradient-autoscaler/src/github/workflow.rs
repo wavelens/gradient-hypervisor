@@ -90,6 +90,7 @@ mod tests {
             connection: String::new(),
             launch_id: uuid::Uuid::nil(),
             worker_flake: String::new(),
+            enable_exec: false,
             idle_timeout: 0,
             max_lifetime: 0,
             substituters: String::new(),

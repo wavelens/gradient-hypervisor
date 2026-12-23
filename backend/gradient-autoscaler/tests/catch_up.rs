@@ -2,7 +2,7 @@ mod common;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::PUBLIC_URL;
+use common::{PUBLIC_URL, WORKFLOW_CONTENTS};
 use gradient_autoscaler::catch_up::catch_up;
 use gradient_autoscaler::events::record_connected_workers;
 use gradient_autoscaler::github::workflow::render;
@@ -14,9 +14,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-const WORKFLOW_CONTENTS: &str =
-    "/repos/acme/runners/contents/.github/workflows/gradient-worker.yml";
 
 async fn service(server: &MockServer) -> Arc<ConnectionService> {
     common::github_service(&server.uri()).await

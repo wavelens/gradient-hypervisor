@@ -1,5 +1,6 @@
 use crate::events::register_worker_for_launch;
 use crate::github::oidc::Claims;
+use crate::github::workflow::WORKFLOW_PATH;
 use crate::gradient::worker_server_url;
 use crate::service::ConnectionService;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,10 @@ pub struct SwapResponse {
 pub enum SwapError {
     #[error("token of repository {0} does not belong to this connection")]
     WrongRepository(String),
+    #[error(
+        "The token comes from a run of a different workflow file or branch. Or the workflow file has changed."
+    )]
+    WrongRun,
     #[error("no open launch matches this run")]
     UnknownLaunch,
     #[error("this launch already received its worker token")]
@@ -51,6 +56,19 @@ pub async fn swap(
         .await?
         .filter(|launch| launch.external_id == run_id && launch.state.is_open())
         .ok_or(SwapError::UnknownLaunch)?;
+    let branch = github.client.repository_info().await?.default_branch;
+    let started_by_workflow = claims
+        .workflow_ref
+        .strip_prefix(&claims.repository)
+        .is_some_and(|rest| rest == format!("/{WORKFLOW_PATH}@refs/heads/{branch}"));
+    if !started_by_workflow
+        || !github
+            .workflow_file_is_allowed(&claims.workflow_sha)
+            .await?
+    {
+        return Err(SwapError::WrongRun);
+    }
+
     let server_url = worker_server_url(&svc.conn.gradient_url)?;
     if !svc.state.mark_swapped(launch.id).await? {
         return Err(SwapError::AlreadySwapped);

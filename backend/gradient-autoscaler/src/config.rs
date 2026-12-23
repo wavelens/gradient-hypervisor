@@ -80,6 +80,10 @@ pub struct GitHubActions {
     pub allowed_kinds: Vec<String>,
     #[serde(default)]
     pub worker_flake: Option<String>,
+    #[serde(default)]
+    pub allow_edited_workflow_file: bool,
+    #[serde(default)]
+    pub allow_public_repo: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

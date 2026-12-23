@@ -47,6 +47,24 @@ let
           `null` picks the release tag matching the version the Gradient server reports.
         '';
       };
+
+      allowEditedWorkflowFile = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether workers start from a workflow file other than the one that this service can generate.
+          A modified file can keep the worker token, so anyone who can push to the repository can register a team worker.
+        '';
+      };
+
+      allowPublicRepo = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Allow workers to run in public repositories.
+          Anyone can read the logs of these runs, including derivation paths and project IDs.
+        '';
+      };
     };
   };
 
@@ -371,7 +389,8 @@ let
   launcherConfig = name: connection:
     if connection.githubActions != null then {
       githubActions = {
-        inherit (connection.githubActions) repository allowedKinds workerFlake;
+        inherit (connection.githubActions) repository allowedKinds workerFlake
+          allowEditedWorkflowFile allowPublicRepo;
         tokenFile = "${credentialsDir}/${name}-github-token";
       };
     } else {

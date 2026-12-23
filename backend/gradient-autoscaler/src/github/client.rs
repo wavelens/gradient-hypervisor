@@ -25,6 +25,7 @@ pub struct DispatchInputs {
     pub connection: String,
     pub launch_id: Uuid,
     pub worker_flake: String,
+    pub enable_exec: bool,
     pub idle_timeout: u64,
     pub max_lifetime: u64,
     pub substituters: String,
@@ -126,6 +127,7 @@ impl DispatchInputs {
             "connection": self.connection,
             "launch_id": self.launch_id.to_string(),
             "worker_flake": self.worker_flake,
+            "enable_exec": self.enable_exec.to_string(),
             "idle_timeout": self.idle_timeout.to_string(),
             "max_lifetime": self.max_lifetime.to_string(),
             "substituters": self.substituters,
@@ -234,8 +236,14 @@ impl GitHubClient {
         Ok(())
     }
 
-    pub async fn file(&self, path: &str) -> anyhow::Result<Option<(String, String)>> {
-        let request = self.request(Method::GET, &self.repo_path(&format!("/contents/{path}")));
+    pub async fn file(
+        &self,
+        path: &str,
+        git_ref: Option<&str>,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        let request = self
+            .request(Method::GET, &self.repo_path(&format!("/contents/{path}")))
+            .query(&git_ref.map(|git_ref| [("ref", git_ref)]));
         let response = match send(&self.http, request).await {
             Ok(response) => response,
             Err(error) if status_of(&error) == Some(StatusCode::NOT_FOUND) => return Ok(None),

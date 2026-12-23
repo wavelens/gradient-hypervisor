@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use gradient_autoscaler::config::{Connection, GitHubActions, Kubernetes, LauncherConfig};
 use gradient_autoscaler::github::GitHubLauncher;
 use gradient_autoscaler::github::client::GitHubClient;
@@ -16,8 +18,35 @@ use std::sync::Arc;
 use tempfile::NamedTempFile;
 use url::Url;
 use uuid::Uuid;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 pub const PUBLIC_URL: &str = "https://scaler.example.com";
+pub const WORKFLOW_CONTENTS: &str =
+    "/repos/acme/runners/contents/.github/workflows/gradient-worker.yml";
+
+pub fn file(content: &str) -> ResponseTemplate {
+    let file = json!({ "content": STANDARD.encode(content), "sha": "abc", "encoding": "base64" });
+    ResponseTemplate::new(200).set_body_json(file)
+}
+
+pub async fn mount_repository(server: &MockServer, private: bool) {
+    let repository = json!({
+        "default_branch": "main", "private": private, "owner": { "type": "Organization" }
+    });
+    Mock::given(method("GET"))
+        .and(path("/repos/acme/runners"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(repository))
+        .mount(server)
+        .await;
+}
+
+pub fn github_config(svc: &mut Arc<ConnectionService>) -> &mut GitHubActions {
+    match &mut Arc::get_mut(svc).unwrap().launcher {
+        Launcher::GitHub(github) => &mut github.config,
+        Launcher::Kubernetes(_) => panic!("no GitHub launcher"),
+    }
+}
 
 pub fn registered_worker(worker: Uuid, team: Uuid) -> Value {
     json!({
@@ -49,6 +78,8 @@ pub fn github_actions(repository: &str) -> GitHubActions {
         repository: repository.into(),
         allowed_kinds: vec!["ubuntu-latest".into(), "ubuntu-24.04-arm".into()],
         worker_flake: Some("github:wavelens/gradient/v2.0.0#gradient".into()),
+        allow_edited_workflow_file: false,
+        allow_public_repo: false,
     }
 }
 

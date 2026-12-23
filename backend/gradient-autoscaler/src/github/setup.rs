@@ -1,7 +1,7 @@
-use crate::github::GitHubLauncher;
 use crate::github::client::RepositoryInfo;
 use crate::github::kinds::{larger_kind, self_hosted_kind, standard_kinds};
 use crate::github::workflow::{WORKFLOW_PATH, WorkflowAction, decide, render};
+use crate::github::{GitHubLauncher, PUBLIC_REPOSITORY_REFUSED};
 use crate::kinds::Kind;
 use crate::service::ConnectionService;
 use crate::setup::report;
@@ -25,12 +25,8 @@ pub async fn setup(svc: &ConnectionService, github: &GitHubLauncher) -> Option<V
     );
     match github.client.repository_info().await {
         Ok(repo) => {
-            if repo.public {
-                tracing::warn!(
-                    connection = %svc.conn.name,
-                    repository = %github.config.repository,
-                    "the repository is public: anyone can read the worker logs, including names of private projects"
-                );
+            if repo.public && !github.config.allow_public_repo {
+                tracing::warn!(connection = %svc.conn.name, "{PUBLIC_REPOSITORY_REFUSED}");
             }
 
             Some(discover_kinds(svc, github, &repo).await)
@@ -80,7 +76,7 @@ async fn github_hook(svc: &ConnectionService, github: &GitHubLauncher) -> anyhow
 
 async fn workflow_file(svc: &ConnectionService, github: &GitHubLauncher) -> anyhow::Result<()> {
     let version = env!("CARGO_PKG_VERSION");
-    let existing = github.client.file(WORKFLOW_PATH).await?;
+    let existing = github.client.file(WORKFLOW_PATH, None).await?;
     let content = existing.as_ref().map(|(content, _)| content.as_str());
     let sha = existing.as_ref().map(|(_, sha)| sha.as_str());
     match decide(content, version) {
