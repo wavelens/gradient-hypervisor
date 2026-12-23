@@ -13,6 +13,7 @@ use anyhow::Context;
 use client::KubernetesClient;
 use pod::{CONNECTION_LABEL, LAUNCH_LABEL, WorkerPod, peers_secret, pod_name, progress_of};
 use std::collections::HashSet;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub struct KubernetesLauncher {
@@ -68,7 +69,7 @@ impl KubernetesLauncher {
 
     pub async fn progress(&self, launch: &Launch) -> anyhow::Result<Progress> {
         let pod = self.client.pod(&launch.external_id).await?;
-        Ok(progress_of(pod.as_ref()))
+        Ok(progress_of(pod.as_ref(), OffsetDateTime::now_utc()))
     }
 
     pub async fn remove(&self, launch: &Launch) -> anyhow::Result<()> {

@@ -4,15 +4,15 @@ use crate::kubernetes::client::Pod;
 use crate::launcher::Progress;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 pub const CONNECTION_LABEL: &str = "gradient.wavelens.io/connection";
 pub const LAUNCH_LABEL: &str = "gradient.wavelens.io/launch";
 pub const POOL_LABEL: &str = "gradient.wavelens.io/pool";
-const GRACE_SECONDS: u64 = 600;
-const START_FAILURES: [&str; 5] = [
-    "ErrImagePull",
-    "ImagePullBackOff",
+const IMAGE_PULL_FAILURE_TIMEOUT: Duration = Duration::minutes(2);
+const IMAGE_PULL_FAILURES: [&str; 2] = ["ErrImagePull", "ImagePullBackOff"];
+const START_FAILURES: [&str; 3] = [
     "InvalidImageName",
     "CreateContainerConfigError",
     "CreateContainerError",
@@ -53,7 +53,7 @@ impl WorkerPod<'_> {
                 "automountServiceAccountToken": false,
                 "enableServiceLinks": false,
                 "hostUsers": self.pool.host_users,
-                "activeDeadlineSeconds": self.connection.max_lifetime + GRACE_SECONDS,
+                "activeDeadlineSeconds": self.connection.max_lifetime + self.cluster.finish_builds_seconds,
                 "nodeSelector": self.required_node_labels(),
                 "tolerations": self.pool.tolerations,
                 "imagePullSecrets": self.cluster.image_pull_secrets.iter()
@@ -213,22 +213,33 @@ pub fn peers_secret(pod: &Pod, team: Uuid, token: &str) -> Value {
     })
 }
 
-pub fn progress_of(pod: Option<&Pod>) -> Progress {
-    let Some(status) = pod.and_then(|pod| pod.status.as_ref()) else {
-        return match pod {
-            Some(_) => Progress::Waiting,
-            None => Progress::Ended,
-        };
+pub fn progress_of(pod: Option<&Pod>, now: OffsetDateTime) -> Progress {
+    let Some(pod) = pod.filter(|pod| pod.metadata.deletion_timestamp.is_none()) else {
+        return Progress::Ended;
+    };
+    let Some(status) = &pod.status else {
+        return Progress::Waiting;
     };
 
-    let failed_to_start = status.container_statuses.iter().any(|container| {
-        container
-            .state
-            .as_ref()
-            .and_then(|state| state.waiting.as_ref())
-            .and_then(|waiting| waiting.reason.as_deref())
-            .is_some_and(|reason| START_FAILURES.contains(&reason))
-    });
+    let pull_failures_count = status
+        .start_time
+        .is_some_and(|start| now - start > IMAGE_PULL_FAILURE_TIMEOUT);
+    let failed_to_start = status
+        .container_statuses
+        .iter()
+        .filter_map(|container| {
+            container
+                .state
+                .as_ref()?
+                .waiting
+                .as_ref()?
+                .reason
+                .as_deref()
+        })
+        .any(|reason| {
+            START_FAILURES.contains(&reason)
+                || (pull_failures_count && IMAGE_PULL_FAILURES.contains(&reason))
+        });
     match status.phase.as_deref() {
         _ if failed_to_start => Progress::Ended,
         Some("Succeeded" | "Failed") => Progress::Ended,
@@ -392,7 +403,7 @@ mod tests {
                 Progress::Waiting,
             ),
             (
-                Some(pod_with("Pending", Some("ImagePullBackOff"))),
+                Some(pod_with("Pending", Some("InvalidImageName"))),
                 Progress::Ended,
             ),
             (Some(pod_with("Running", None)), Progress::Running),
@@ -401,7 +412,11 @@ mod tests {
             (None, Progress::Ended),
         ];
         for (pod, expected) in cases {
-            assert_eq!(progress_of(pod.as_ref()), expected, "{pod:?}");
+            assert_eq!(
+                progress_of(pod.as_ref(), OffsetDateTime::now_utc()),
+                expected,
+                "{pod:?}"
+            );
         }
     }
 
@@ -536,5 +551,46 @@ mod tests {
         let manifest = manifest_of(&pool);
         assert_eq!(manifest["spec"]["hostUsers"], true);
         assert!(env_of(&manifest)["NIX_CONFIG"].contains("sandbox-fallback = true"));
+    }
+
+    #[test]
+    fn failed_image_pulls_get_time_to_recover() {
+        let start = OffsetDateTime::UNIX_EPOCH;
+        for (minutes, expected) in [(1, Progress::Waiting), (3, Progress::Ended)] {
+            let mut pod = pod_with("Pending", Some("ErrImagePull"));
+            pod.status.as_mut().unwrap().start_time = Some(start);
+            let now = start + Duration::minutes(minutes);
+            assert_eq!(progress_of(Some(&pod), now), expected);
+        }
+    }
+
+    #[test]
+    fn deleted_pod_ends_its_launch() {
+        let pod: Pod = serde_json::from_value(json!({
+            "metadata": { "name": "p", "deletionTimestamp": "2026-12-22T10:00:00Z" },
+            "status": { "phase": "Running", "startTime": "2026-12-22T09:00:00Z" },
+        }))
+        .unwrap();
+        let progress = progress_of(Some(&pod), OffsetDateTime::now_utc());
+        assert_eq!(progress, Progress::Ended);
+    }
+
+    #[test]
+    fn pod_keeps_running_until_its_builds_had_time_to_finish() {
+        let mut cluster = cluster();
+        for (seconds, deadline) in [(None, 3600 + 21600), (Some(60), 3660)] {
+            cluster.finish_builds_seconds = seconds.unwrap_or(cluster.finish_builds_seconds);
+            let manifest = WorkerPod {
+                connection: &connection(),
+                launch_id: Uuid::nil(),
+                pool_name: "x86",
+                pool: &pool(),
+                cluster: &cluster,
+                server_url: "wss://gradient.example.com/proto",
+                worker_id: Uuid::from_u128(7),
+            }
+            .manifest();
+            assert_eq!(manifest["spec"]["activeDeadlineSeconds"], deadline);
+        }
     }
 }

@@ -18,7 +18,8 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 - Each pool in `kubernetes.pools` is one kind of worker pod with its system, features, job slots, resources, node selector and tolerations. Workers report exactly the system and the features of their pool.
 - `maxJobs` sets the worker's concurrent build slots. A value of zero is rejected during configuration loading.
 - For each launch, the service registers a team worker and creates the pod `gradient-worker-<launch id>` with `restartPolicy: Never`. The worker token goes into a Secret of the same name that the pod owns, so deleting the pod deletes the token.
-- The service polls pod phases. A pod that exits, fails or cannot pull its image ends its launch, and the service deletes it.
+- Pods that exit, fail, or can't pull their image for two minutes end a launch. The service deletes them afterwards.
+- Workers accept no new work at `maxLifetime` expiry and finish running builds. Kubernetes can stop the pod another `finishBuildsSeconds` seconds later (6 hours by default).
 - The service needs `create`, `get`, `list` and `delete` on pods and `create` on secrets in the worker namespace.
 - Builds run as separate users. They can't read the worker token. Builds require a Nix sandbox, but most clusters only allow one in pods that have `privileged`. Builds fail without a sandbox. Set `sandboxFallback` on the pool to allow those builds.
 - Use `sandboxFallback` only for trusted projects. Builds without the sandbox share the worker's network and readable files.
