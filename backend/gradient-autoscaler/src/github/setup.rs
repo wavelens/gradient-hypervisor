@@ -126,17 +126,21 @@ async fn discover_kinds(
     if repo.owner_is_organization {
         match github.client.hosted_runners(github.config.owner()).await {
             Ok(runners) => kinds.extend(runners.iter().filter_map(larger_kind)),
-            Err(error) => tracing::info!(
-                connection = %svc.conn.name,
-                "skipping larger runners; the token needs organization hosted runners read: {error:#}"
-            ),
+            Err(error) => {
+                tracing::info!(
+                    connection = %svc.conn.name,
+                    "listing larger runners failed; the token needs organization hosted runners read: {error:#}"
+                );
+                kinds.extend(svc.last_listed_kinds_in_group(|kind| kind.profile.is_some()));
+            }
         }
     }
 
     match github.client.self_hosted_runners().await {
         Ok(runners) => kinds.extend(runners.iter().filter_map(self_hosted_kind)),
         Err(error) => {
-            tracing::info!(connection = %svc.conn.name, "skipping self-hosted runners: {error:#}")
+            tracing::info!(connection = %svc.conn.name, "listing self-hosted runners failed: {error:#}");
+            kinds.extend(svc.last_listed_kinds_in_group(|kind| kind.profile.is_none()));
         }
     }
 
@@ -149,6 +153,16 @@ async fn discover_kinds(
         .collect();
     if !idle.is_empty() {
         tracing::info!(connection = %svc.conn.name, ?idle, "runner kinds detected but not in allowedKinds");
+    }
+
+    let unmatched: Vec<&String> = github
+        .config
+        .allowed_kinds
+        .iter()
+        .filter(|label| !kinds.iter().any(|kind| kind.label == **label))
+        .collect();
+    if !unmatched.is_empty() {
+        tracing::warn!(connection = %svc.conn.name, ?unmatched, "Online runners don't match these entries in allowedKinds.");
     }
 
     kinds

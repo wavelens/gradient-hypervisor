@@ -79,6 +79,7 @@ pub struct MachineSize {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SelfHostedRunner {
     pub name: String,
+    pub status: String,
     pub labels: Vec<RunnerLabel>,
 }
 
