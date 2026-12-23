@@ -175,7 +175,10 @@ async fn check_signature(
 ) -> Result<(), StatusCode> {
     let secret = match svc.state.secret(&svc.conn.name, kind).await {
         Ok(Some(secret)) => secret,
-        Ok(None) => return Err(StatusCode::UNAUTHORIZED),
+        Ok(None) => {
+            tracing::warn!(connection = %svc.conn.name, ?kind, "Refused a webhook delivery because the service has no secret for this webhook yet.");
+            return Err(StatusCode::UNAUTHORIZED);
+        }
         Err(error) => {
             tracing::error!(connection = %svc.conn.name, "reading webhook secret: {error:#}");
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
@@ -184,6 +187,7 @@ async fn check_signature(
     if signature_matches(&secret, body, header(headers, header_name)) {
         Ok(())
     } else {
+        tracing::warn!(connection = %svc.conn.name, ?kind, "Refused a webhook delivery with a wrong signature. Delete the webhook when someone changed the webhook secret. The service can then create a new one.");
         Err(StatusCode::UNAUTHORIZED)
     }
 }

@@ -42,7 +42,11 @@ pub async fn on_workflow_run(
     match event.action.as_str() {
         "requested" => advance(LaunchState::Queued).await,
         "in_progress" => advance(LaunchState::Running).await,
-        "completed" => finish_launch(svc, &launch).await,
+        "completed" => {
+            finish_launch(svc, &launch).await?;
+            svc.wake.notify_one();
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

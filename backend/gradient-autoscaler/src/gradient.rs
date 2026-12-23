@@ -58,7 +58,10 @@ pub struct RegisteredWorker {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TeamWebhook {
     pub id: Uuid,
+    pub name: String,
     pub url: String,
+    pub events: Vec<String>,
+    pub active: bool,
 }
 
 #[derive(Deserialize)]
@@ -184,6 +187,23 @@ impl GradientClient {
             .json(&json!({ "name": name, "url": url, "events": events, "active": true }));
         let created: CreatedWebhook = self.message(request).await?;
         Ok(created.secret)
+    }
+
+    pub async fn update_team_webhook(
+        &self,
+        team: &str,
+        id: Uuid,
+        url: &str,
+        events: &[&str],
+    ) -> anyhow::Result<()> {
+        let request = self
+            .request(
+                Method::PATCH,
+                &format!("/api/v1/teams/{team}/webhooks/{id}"),
+            )
+            .json(&json!({ "url": url, "events": events, "active": true }));
+        send(&self.http, request).await?;
+        Ok(())
     }
 
     pub async fn rotate_team_webhook_secret(&self, team: &str, id: Uuid) -> anyhow::Result<String> {

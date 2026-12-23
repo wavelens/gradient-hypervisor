@@ -119,6 +119,7 @@ async fn setup_creates_hooks_and_workflow() {
     let gradient_hook = body_of(&server, "POST", "/api/v1/teams/ops/webhooks").await;
     assert_eq!(gradient_hook["url"], format!("{PUBLIC_URL}/c/ops/gradient"));
     assert_eq!(gradient_hook["events"], json!(["worker.demand"]));
+    assert_eq!(gradient_hook["name"], "gradient-autoscaler-ops");
     let stored = svc
         .state
         .secret("ops", SecretKind::GradientHook)
@@ -156,7 +157,7 @@ async fn setup_rotates_lost_gradient_secret() {
     let hook_id = Uuid::new_v4();
     let existing = json!([{
         "id": hook_id, "name": "gradient-autoscaler",
-        "url": format!("{PUBLIC_URL}/c/ops/gradient"), "events": ["worker.demand"]
+        "url": format!("{PUBLIC_URL}/c/ops/gradient"), "events": ["worker.demand"], "active": true
     }]);
     mount(
         &server,
@@ -193,6 +194,78 @@ async fn setup_rotates_lost_gradient_secret() {
         .await
         .unwrap();
     assert_eq!(stored.as_deref(), Some("rotated"));
+}
+
+#[tokio::test]
+async fn setup_repairs_disabled_webhooks_and_keeps_their_secrets() {
+    let server = MockServer::start().await;
+    let hook_id = Uuid::new_v4();
+    let gradient_url = format!("{PUBLIC_URL}/c/ops/gradient");
+    let github_url = format!("{PUBLIC_URL}/c/ops/github");
+    let team_hooks = "/api/v1/teams/ops/webhooks";
+    let team_hook = format!("{team_hooks}/{hook_id}");
+    let disabled = json!([{
+        "id": hook_id, "name": "gradient-autoscaler", "url": gradient_url,
+        "events": ["worker.demand"], "active": false
+    }]);
+    let without_job_events = json!([{
+        "id": 7, "active": true, "events": ["workflow_run"],
+        "config": { "url": github_url, "content_type": "json" }
+    }]);
+    mount(&server, "GET", team_hooks, envelope(disabled), None).await;
+    mount(&server, "PATCH", &team_hook, envelope(json!({})), Some(1)).await;
+    let github_hooks = "/repos/acme/runners/hooks";
+    mount(&server, "GET", github_hooks, ok(without_job_events), None).await;
+    let github_hook = format!("{github_hooks}/7");
+    mount(&server, "PATCH", &github_hook, ok(json!({})), Some(1)).await;
+    let svc = service(&server).await;
+    for (kind, secret) in [
+        (SecretKind::GradientHook, "team-secret"),
+        (SecretKind::GitHubHook, "repository-secret"),
+    ] {
+        svc.state.put_secret("ops", kind, secret).await.unwrap();
+    }
+
+    setup(&svc).await;
+
+    let repaired = body_of(&server, "PATCH", &team_hook).await;
+    assert_eq!(repaired["active"], true);
+    assert_eq!(repaired["events"], json!(["worker.demand"]));
+    let repaired = body_of(&server, "PATCH", &github_hook).await;
+    assert_eq!(repaired["events"], json!(["workflow_run", "workflow_job"]));
+    assert_eq!(repaired["config"]["secret"], "repository-secret");
+    let stored = svc.state.secret("ops", SecretKind::GradientHook).await;
+    assert_eq!(stored.unwrap().as_deref(), Some("team-secret"));
+}
+
+#[tokio::test]
+async fn setup_moves_the_webhook_of_the_connection_to_a_new_url() {
+    let server = MockServer::start().await;
+    let hook_id = Uuid::new_v4();
+    let team_hooks = "/api/v1/teams/ops/webhooks";
+    let team_hook = format!("{team_hooks}/{hook_id}");
+    let old_url = json!([{
+        "id": hook_id, "name": "gradient-autoscaler-ops", "url": "https://old.example.com/c/ops/gradient",
+        "events": ["worker.demand"], "active": true
+    }]);
+    mount(&server, "GET", team_hooks, envelope(old_url), None).await;
+    mount(&server, "POST", team_hooks, ok(json!({})), Some(0)).await;
+    mount(&server, "PATCH", &team_hook, envelope(json!({})), Some(1)).await;
+    let rotated = envelope(json!({ "secret": "rotated" }));
+    let rotate = format!("{team_hook}/rotate-secret");
+    mount(&server, "POST", &rotate, rotated, Some(1)).await;
+    let svc = service(&server).await;
+    svc.state
+        .put_secret("ops", SecretKind::GradientHook, "known-to-the-old-url")
+        .await
+        .unwrap();
+
+    setup(&svc).await;
+
+    let moved = body_of(&server, "PATCH", &team_hook).await;
+    assert_eq!(moved["url"], format!("{PUBLIC_URL}/c/ops/gradient"));
+    let stored = svc.state.secret("ops", SecretKind::GradientHook).await;
+    assert_eq!(stored.unwrap().as_deref(), Some("rotated"));
 }
 
 #[tokio::test]

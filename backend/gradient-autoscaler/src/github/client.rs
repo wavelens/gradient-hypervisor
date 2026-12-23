@@ -42,6 +42,8 @@ pub struct Run {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Hook {
     pub id: u64,
+    pub active: bool,
+    pub events: Vec<String>,
     pub config: HookConfig,
 }
 
@@ -49,6 +51,8 @@ pub struct Hook {
 pub struct HookConfig {
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]

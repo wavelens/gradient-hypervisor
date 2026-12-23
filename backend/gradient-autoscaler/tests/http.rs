@@ -213,3 +213,47 @@ async fn gradient_delivery_deduplicated() {
     assert_eq!(fixture.send(gradient_request("d-2")).await, StatusCode::OK);
     assert!(wakes_now().await.is_ok());
 }
+
+#[tokio::test]
+async fn completed_run_wakes_the_scaler() {
+    let fixture = fixture().await;
+    fixture.insert(11).await;
+    let body = run_completed(11);
+    let signature = sign(GITHUB_SECRET, &body);
+    fixture
+        .send(github_request("ops", body, Some(signature)))
+        .await;
+
+    let wake = tokio::time::timeout(Duration::from_millis(50), fixture.svc.wake.notified());
+    assert!(wake.await.is_ok());
+}
+
+#[tokio::test]
+async fn gradient_bad_signature_401() {
+    let fixture = fixture().await;
+    for signature in [None, Some(sign("wrong-secret", b"{}"))] {
+        let mut request = gradient_request("d-1");
+        match signature {
+            Some(forged) => request
+                .headers_mut()
+                .insert("X-Gradient-Signature", forged.parse().unwrap()),
+            None => request.headers_mut().remove("X-Gradient-Signature"),
+        };
+        assert_eq!(fixture.send(request).await, StatusCode::UNAUTHORIZED);
+    }
+
+    let wake = tokio::time::timeout(Duration::from_millis(50), fixture.svc.wake.notified());
+    assert!(wake.await.is_err());
+}
+
+#[tokio::test]
+async fn swap_with_an_invalid_token_401() {
+    let fixture = fixture().await;
+    let launch = fixture.insert(11).await;
+    let body = json!({ "token": "not-a-jwt", "launch_id": launch.id });
+    let request = Request::post("/c/ops/swap")
+        .header("Content-Type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    assert_eq!(fixture.send(request).await, StatusCode::UNAUTHORIZED);
+}
