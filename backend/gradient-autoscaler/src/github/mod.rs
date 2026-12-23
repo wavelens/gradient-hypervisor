@@ -12,10 +12,13 @@ use crate::launcher::Progress;
 use crate::rest::status_of;
 use crate::service::ConnectionService;
 use crate::state::Launch;
+use anyhow::{bail, ensure};
 use client::{DispatchInputs, GitHubClient};
 use reqwest::StatusCode;
 use uuid::Uuid;
-use workflow::WORKFLOW_FILE;
+use workflow::{WORKFLOW_FILE, WORKFLOW_PATH, WorkflowAction, decide};
+
+pub const PUBLIC_REPOSITORY_REFUSED: &str = "The runner repository is public. Anyone can read worker logs that include derivation paths and project IDs. Set allowPublicRepo to start workers.";
 
 pub struct GitHubLauncher {
     pub config: GitHubActions,
@@ -40,7 +43,16 @@ impl GitHubLauncher {
     }
 
     pub async fn launch(&self, svc: &ConnectionService, kinds: &[&Kind]) -> anyhow::Result<()> {
-        let branch = self.client.repository_info().await?.default_branch;
+        let repository = self.client.repository_info().await?;
+        if repository.public && !self.config.allow_public_repo {
+            bail!(PUBLIC_REPOSITORY_REFUSED);
+        }
+
+        let branch = repository.default_branch;
+        ensure!(
+            self.workflow_file_is_allowed(&branch).await?,
+            "The workflow file in the runner repository changed. Workers don't start until the service restores the file or the admin sets allowEditedWorkflowFile."
+        );
         let worker_flake = self.worker_flake(svc).await?;
         for kind in kinds {
             if let Err(error) = self.dispatch(svc, kind, &branch, &worker_flake).await {
@@ -70,6 +82,16 @@ impl GitHubLauncher {
         self.client.cancel_run(run_id(launch)?).await
     }
 
+    pub async fn workflow_file_is_allowed(&self, git_ref: &str) -> anyhow::Result<bool> {
+        if self.config.allow_edited_workflow_file {
+            return Ok(true);
+        }
+
+        let file = self.client.file(WORKFLOW_PATH, Some(git_ref)).await?;
+        let content = file.as_ref().map(|(content, _)| content.as_str());
+        Ok(decide(content, env!("CARGO_PKG_VERSION")) == WorkflowAction::Keep)
+    }
+
     async fn worker_flake(&self, svc: &ConnectionService) -> anyhow::Result<String> {
         if let Some(flake) = &self.config.worker_flake {
             return Ok(flake.clone());
@@ -93,6 +115,7 @@ impl GitHubLauncher {
             connection: svc.conn.name.clone(),
             launch_id,
             worker_flake: worker_flake.to_owned(),
+            enable_exec: svc.conn.worker_capabilities.exec,
             idle_timeout: svc.conn.idle_timeout,
             max_lifetime: svc.conn.max_lifetime,
             substituters: svc.conn.worker_substituters.join(" "),

@@ -28,7 +28,10 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 ### GitHub Actions
 
 - The service creates or repairs the Gradient team webhook, the GitHub repository webhook and `.github/workflows/gradient-worker.yml` on the default branch.
-- Removing the first line `# managed by gradient-autoscaler v...` from that file hands it to the operator, and the service stops rewriting it.
+- The workflow file on the default branch must be the one that the service wrote. Only then can the service start a run and issue a worker token. To use a different workflow file, set `allowEditedWorkflowFile`.
+- Without the first line `# managed by gradient-autoscaler v...`, the service stops rewriting that file. Workers then start only with `allowEditedWorkflowFile`.
+- Protect the default branch of the runner repository. Anyone who can push to that repository can get a team worker token when `allowEditedWorkflowFile` is set.
+- The service doesn't start runs on public repositories unless `allowPublicRepo` is set. Anyone can read the worker logs, which contain derivation paths and project IDs.
 - Each run exchanges its GitHub OIDC token for a one-time Gradient worker token, so worker tokens never appear in workflow inputs or logs.
 - GitHub and GitHub-hosted runners must reach both `publicUrl` and the Gradient server's `/proto` endpoint.
 - `ubuntu-latest` and `ubuntu-24.04-arm` are enabled by default. `macos-latest`, larger runners and self-hosted runners are detected but only used once listed in `allowedKinds`.

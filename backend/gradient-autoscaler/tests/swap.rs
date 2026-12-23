@@ -3,6 +3,7 @@ mod common;
 use gradient_autoscaler::config::WorkerCapabilities;
 use gradient_autoscaler::github::oidc::{AUDIENCE, OidcVerifier, VerifyError};
 use gradient_autoscaler::github::swap::{SwapError, SwapResponse, swap};
+use gradient_autoscaler::github::workflow::render;
 use gradient_autoscaler::service::ConnectionService;
 use gradient_autoscaler::state::{Launch, LaunchState};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -10,11 +11,13 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PRIVATE_KEY: &str = include_str!("data/oidc-key.pem");
 const JWKS: &str = include_str!("data/oidc-jwks.json");
+const WORKFLOW_REF: &str = "acme/runners/.github/workflows/gradient-worker.yml@refs/heads/main";
+const COMMIT: &str = "c0ffee";
 
 struct Fixture {
     issuer: MockServer,
@@ -41,6 +44,7 @@ async fn fixture() -> Fixture {
         .await;
 
     let gradient = MockServer::start().await;
+    common::mount_repository(&gradient, true).await;
     let svc = common::github_service(&gradient.uri()).await;
     let launch = Launch::new("ops", "4242", "ubuntu-latest");
     svc.state.insert_launch(&launch).await.unwrap();
@@ -69,6 +73,8 @@ fn claims(issuer: &str, run_id: &str, exp: u64) -> Value {
         "repository": "acme/runners",
         "run_id": run_id,
         "run_attempt": "1",
+        "workflow_ref": WORKFLOW_REF,
+        "workflow_sha": COMMIT,
     })
 }
 
@@ -85,6 +91,8 @@ impl Fixture {
     }
 
     async fn mount_registration(&self) {
+        self.mount_workflow(&render(env!("CARGO_PKG_VERSION")))
+            .await;
         let body = common::registered_worker(self.worker, Uuid::nil());
         Mock::given(method("POST"))
             .and(path("/api/v1/teams/ops/workers"))
@@ -94,8 +102,19 @@ impl Fixture {
             .await;
     }
 
-    async fn requests(&self) -> Vec<wiremock::Request> {
-        self.gradient.received_requests().await.unwrap()
+    async fn mount_workflow(&self, content: &str) {
+        Mock::given(method("GET"))
+            .and(path(common::WORKFLOW_CONTENTS))
+            .and(query_param("ref", COMMIT))
+            .respond_with(common::file(content))
+            .mount(&self.gradient)
+            .await;
+    }
+
+    async fn registrations(&self) -> Vec<wiremock::Request> {
+        let mut requests = self.gradient.received_requests().await.unwrap();
+        requests.retain(|request| request.method.as_str() == "POST");
+        requests
     }
 
     async fn stored(&self) -> Launch {
@@ -138,7 +157,7 @@ async fn valid_token_swaps_once() {
     assert!(response.server_url.ends_with("/proto") && response.server_url.starts_with("ws://"));
     assert_eq!(fixture.stored().await.worker_id, Some(fixture.worker));
 
-    let body: Value = serde_json::from_slice(&fixture.requests().await[0].body).unwrap();
+    let body: Value = serde_json::from_slice(&fixture.registrations().await[0].body).unwrap();
     assert_eq!(body["display_name"], "gha-4242-1");
     assert_eq!(body["enable_build"], true);
     assert_eq!(body["enable_network"], true);
@@ -156,6 +175,9 @@ async fn valid_token_swaps_once() {
 #[tokio::test]
 async fn failed_registration_lets_the_run_ask_again() {
     let fixture = fixture().await;
+    fixture
+        .mount_workflow(&render(env!("CARGO_PKG_VERSION")))
+        .await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(503))
         .up_to_n_times(1)
@@ -172,6 +194,9 @@ async fn failed_registration_lets_the_run_ask_again() {
 #[tokio::test]
 async fn worker_registered_for_a_closed_launch_is_deleted() {
     let fixture = fixture().await;
+    fixture
+        .mount_workflow(&render(env!("CARGO_PKG_VERSION")))
+        .await;
     let body = common::registered_worker(fixture.worker, Uuid::nil());
     Mock::given(method("POST"))
         .respond_with(
@@ -193,7 +218,7 @@ async fn worker_registered_for_a_closed_launch_is_deleted() {
 
     let token = fixture.valid_token();
     let close = async {
-        while fixture.requests().await.is_empty() {
+        while fixture.registrations().await.is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         fixture
@@ -221,7 +246,7 @@ async fn wrong_repository_refused() {
         matches!(result, Err(SwapError::WrongRepository(_))),
         "{result:?}"
     );
-    assert!(fixture.requests().await.is_empty());
+    assert!(fixture.registrations().await.is_empty());
 }
 
 #[tokio::test]
@@ -233,7 +258,7 @@ async fn unknown_run_refused() {
         matches!(result, Err(SwapError::UnknownLaunch)),
         "{result:?}"
     );
-    assert!(fixture.requests().await.is_empty());
+    assert!(fixture.registrations().await.is_empty());
 }
 
 #[tokio::test]
@@ -263,4 +288,39 @@ async fn wrong_audience_refused() {
         .verify(&fixture.valid_token(), "someone-else")
         .await;
     assert!(matches!(result, Err(VerifyError::Invalid(_))), "{result:?}");
+}
+
+#[tokio::test]
+async fn run_of_another_workflow_or_branch_refused() {
+    for workflow_ref in [
+        "acme/runners/.github/workflows/other.yml@refs/heads/main",
+        "acme/runners/.github/workflows/gradient-worker.yml@refs/heads/feature",
+        "acme/other/.github/workflows/gradient-worker.yml@refs/heads/main",
+    ] {
+        let fixture = fixture().await;
+        fixture
+            .mount_workflow(&render(env!("CARGO_PKG_VERSION")))
+            .await;
+        let mut claims = claims(&fixture.issuer.uri(), "4242", now() + 300);
+        claims["workflow_ref"] = json!(workflow_ref);
+        let result = fixture.swap(&signed(&claims)).await;
+        assert!(matches!(result, Err(SwapError::WrongRun)), "{result:?}");
+        assert!(fixture.registrations().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn run_of_a_changed_workflow_file_refused_unless_allowed() {
+    let changed = render(env!("CARGO_PKG_VERSION")).replace("umask 077", "cat");
+    for file in [changed.as_str(), "on: workflow_dispatch\n"] {
+        let mut fixture = fixture().await;
+        fixture.mount_workflow(file).await;
+        let result = fixture.swap(&fixture.valid_token()).await;
+        assert!(matches!(result, Err(SwapError::WrongRun)), "{result:?}");
+        assert!(fixture.registrations().await.is_empty());
+
+        common::github_config(&mut fixture.svc).allow_edited_workflow_file = true;
+        fixture.mount_registration().await;
+        fixture.swap(&fixture.valid_token()).await.unwrap();
+    }
 }

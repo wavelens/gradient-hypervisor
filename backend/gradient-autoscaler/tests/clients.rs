@@ -32,6 +32,7 @@ fn inputs() -> DispatchInputs {
         connection: "ops".into(),
         launch_id: Uuid::nil(),
         worker_flake: "github:wavelens/gradient/v2.0.0#gradient".into(),
+        enable_exec: false,
         idle_timeout: 120,
         max_lifetime: 18000,
         substituters: String::new(),
@@ -231,8 +232,8 @@ async fn file_decodes_content_and_treats_404_as_missing() {
 
     let client = github(&server);
     assert_eq!(
-        client.file("present.yml").await.unwrap(),
+        client.file("present.yml", None).await.unwrap(),
         Some(("hello".into(), "abc123".into()))
     );
-    assert_eq!(client.file("missing.yml").await.unwrap(), None);
+    assert_eq!(client.file("missing.yml", None).await.unwrap(), None);
 }

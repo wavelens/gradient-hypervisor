@@ -1,12 +1,24 @@
 mod common;
 
-use gradient_autoscaler::config::WorkerCapabilities;
+use gradient_autoscaler::config::{GitHubActions, WorkerCapabilities};
+use gradient_autoscaler::github::workflow::render;
 use gradient_autoscaler::scaler::scale;
 use gradient_autoscaler::state::{Launch, LaunchState};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const DISPATCHES: &str = "/repos/acme/runners/actions/workflows/gradient-worker.yml/dispatches";
+
+async fn mount_workflow(server: &MockServer, content: &str) {
+    Mock::given(method("GET"))
+        .and(path(common::WORKFLOW_CONTENTS))
+        .and(query_param("ref", "main"))
+        .respond_with(common::file(content))
+        .mount(server)
+        .await;
+}
 
 async fn demand(server: &MockServer, builds: Value) {
     Mock::given(method("GET"))
@@ -27,17 +39,10 @@ async fn scale_dispatches_and_records_the_launch() {
         json!([{ "architecture": "x86_64-linux", "required_features": [], "build_count": 2 }]),
     )
     .await;
-    Mock::given(method("GET"))
-        .and(path("/repos/acme/runners"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "default_branch": "trunk", "private": true, "owner": { "type": "Organization" }
-        })))
-        .mount(&server)
-        .await;
+    common::mount_repository(&server, true).await;
+    mount_workflow(&server, &render(env!("CARGO_PKG_VERSION"))).await;
     Mock::given(method("POST"))
-        .and(path(
-            "/repos/acme/runners/actions/workflows/gradient-worker.yml/dispatches",
-        ))
+        .and(path(DISPATCHES))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "workflow_run_id": 77 })))
         .expect(1)
         .mount(&server)
@@ -59,8 +64,9 @@ async fn scale_dispatches_and_records_the_launch() {
         .find(|r| r.url.path().ends_with("/dispatches"))
         .unwrap();
     let body: Value = serde_json::from_slice(&dispatch.body).unwrap();
-    assert_eq!(body["ref"], "trunk");
+    assert_eq!(body["ref"], "main");
     assert_eq!(body["inputs"]["launch_id"], launch.id.to_string());
+    assert_eq!(body["inputs"]["enable_exec"], "false");
     assert_eq!(body["inputs"]["runs_on"], r#"["ubuntu-latest"]"#);
     assert_eq!(body["inputs"]["substituters"], "https://cache.example.com");
     assert_eq!(
@@ -121,4 +127,40 @@ async fn scale_does_not_launch_for_only_disabled_roles() {
         assert!(svc.state.open_launches("ops").await.unwrap().is_empty());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
+}
+
+async fn launches_with(private: bool, workflow: &str, change: fn(&mut GitHubActions)) -> usize {
+    let server = MockServer::start().await;
+    demand(
+        &server,
+        json!([{ "architecture": "x86_64-linux", "required_features": [], "build_count": 2 }]),
+    )
+    .await;
+    common::mount_repository(&server, private).await;
+    mount_workflow(&server, workflow).await;
+    Mock::given(method("POST"))
+        .and(path(DISPATCHES))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "workflow_run_id": 77 })))
+        .mount(&server)
+        .await;
+    let mut svc = common::github_service(&server.uri()).await;
+    change(common::github_config(&mut svc));
+    let _ = scale(&svc).await;
+    svc.state.open_launches("ops").await.unwrap().len()
+}
+
+#[tokio::test]
+async fn no_run_starts_from_an_edited_workflow_file_unless_allowed() {
+    let edited = "on: workflow_dispatch\n";
+    assert_eq!(launches_with(true, edited, |_| {}).await, 0);
+    let allow = |github: &mut GitHubActions| github.allow_edited_workflow_file = true;
+    assert_eq!(launches_with(true, edited, allow).await, 1);
+}
+
+#[tokio::test]
+async fn no_run_starts_in_a_public_repository_unless_allowed() {
+    let workflow = render(env!("CARGO_PKG_VERSION"));
+    assert_eq!(launches_with(false, &workflow, |_| {}).await, 0);
+    let allow = |github: &mut GitHubActions| github.allow_public_repo = true;
+    assert_eq!(launches_with(false, &workflow, allow).await, 1);
 }
