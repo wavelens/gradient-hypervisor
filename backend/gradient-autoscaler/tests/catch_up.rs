@@ -435,3 +435,44 @@ async fn worker_that_cannot_build_connects_without_a_profile() {
         (LaunchState::Connected, false)
     );
 }
+
+async fn labels_after_setup(svc: &ConnectionService) -> Vec<String> {
+    setup(svc).await;
+    let kinds = svc.kinds().await.unwrap();
+    kinds.into_iter().map(|kind| kind.label).collect()
+}
+
+#[tokio::test]
+async fn failed_runner_listings_keep_the_known_runners() {
+    let server = MockServer::start().await;
+    let repo =
+        json!({ "default_branch": "main", "private": true, "owner": { "type": "Organization" } });
+    mount(&server, "GET", "/repos/acme/runners", ok(repo), None).await;
+    let custom = |name: &str| json!([{ "name": name, "type": "custom" }]);
+    let self_hosted = json!({ "runners": [
+        { "name": "one", "status": "online", "labels": custom("rack-1") },
+        { "name": "two", "status": "offline", "labels": custom("rack-2") },
+    ] });
+    let larger = json!({ "runners": [{
+        "name": "big", "platform": "linux-x64",
+        "machine_size_details": { "cpu_cores": 16, "memory_gb": 64 }
+    }] });
+    for (route, listing) in [
+        ("/repos/acme/runners/actions/runners", self_hosted),
+        ("/orgs/acme/actions/hosted-runners", larger),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ok(listing))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    let svc = service(&server).await;
+
+    let known = labels_after_setup(&svc).await;
+    assert!(known.contains(&"big".to_owned()), "{known:?}");
+    assert!(known.contains(&"rack-1".to_owned()), "{known:?}");
+    assert!(!known.contains(&"rack-2".to_owned()), "{known:?}");
+    assert_eq!(labels_after_setup(&svc).await, known);
+}

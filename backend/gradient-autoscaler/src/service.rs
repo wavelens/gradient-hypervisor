@@ -47,6 +47,15 @@ impl ConnectionService {
         *self.discovered_kinds.write().expect("kinds lock") = kinds;
     }
 
+    pub fn last_listed_kinds_in_group(&self, in_group: impl Fn(&Kind) -> bool) -> Vec<Kind> {
+        let kinds = self.discovered_kinds.read().expect("kinds lock");
+        kinds
+            .iter()
+            .filter(|kind| in_group(kind))
+            .cloned()
+            .collect()
+    }
+
     pub async fn kinds(&self) -> anyhow::Result<Vec<Kind>> {
         let mut kinds = self.discovered_kinds.read().expect("kinds lock").clone();
         if self.launcher.github().is_none() {

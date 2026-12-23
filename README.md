@@ -37,6 +37,7 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 - Each run exchanges its GitHub OIDC token for a one-time Gradient worker token, so worker tokens never appear in workflow inputs or logs.
 - GitHub and GitHub-hosted runners must reach both `publicUrl` and the Gradient server's `/proto` endpoint.
 - `ubuntu-latest` and `ubuntu-24.04-arm` are enabled by default. `macos-latest`, larger runners and self-hosted runners are detected but only used once listed in `allowedKinds`.
+- Offline runners start no job. The service only uses the first custom label of each self-hosted runner.
 - Runs start `gradient-worker` from `github:wavelens/gradient/v<server version>#gradient` unless `workerFlake` is set. Point `workerSubstituters` and `workerTrustedPublicKeys` at a cache holding that closure, or every run builds Gradient from source.
 
 ### Requirements
@@ -54,7 +55,7 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 
 ```sh
 nix build .#gradient-worker-image
-skopeo copy docker-archive:result docker://registry.example.com/gradient-worker:2.0.1
+skopeo copy docker-archive:result docker://registry.example.com/gradient-worker:2.1.1
 ```
 
 The worker image uses the `gradient` flake input. Match it to the server version, or build an image for another Gradient package with `lib.mkWorkerImage { pkgs, gradient, gradient-nix }`.
@@ -96,7 +97,7 @@ helm install autoscaler ./helm/gradient-autoscaler -f values.yaml
                 apiServer = "https://k8s.example.com:6443";
                 tokenFile = "/run/secrets/kubernetes-token";
                 namespace = "gradient-workers";
-                image = "registry.example.com/gradient-worker:2.0.1";
+                image = "registry.example.com/gradient-worker:2.1.1";
                 pools.x86 = { system = "x86_64-linux"; cpu = "8"; memory = "32Gi"; };
               };
             };

@@ -65,6 +65,10 @@ pub fn larger_kind(runner: &HostedRunner) -> Option<Kind> {
 }
 
 pub fn self_hosted_kind(runner: &SelfHostedRunner) -> Option<Kind> {
+    if runner.status == "offline" {
+        return None;
+    }
+
     let label = runner.labels.iter().find(|label| label.kind == "custom")?;
     Some(Kind {
         label: label.name.clone(),
