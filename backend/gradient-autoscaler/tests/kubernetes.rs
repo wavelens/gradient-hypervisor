@@ -11,6 +11,7 @@ use gradient_autoscaler::scaler::scale;
 use gradient_autoscaler::setup::setup;
 use gradient_autoscaler::state::{Launch, LaunchState};
 use serde_json::{Value, json};
+use std::slice::from_ref;
 use std::sync::Arc;
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
@@ -158,7 +159,7 @@ async fn scale_starts_a_pod_whose_secret_holds_the_registered_token() {
     )
     .await;
 
-    scale(svc).await.unwrap();
+    scale(from_ref(svc)).await.unwrap();
 
     let launches = svc.state.open_launches("ops").await.unwrap();
     assert_eq!(launches.len(), 1);
@@ -258,7 +259,7 @@ async fn rejected_pod_unregisters_its_worker_and_records_no_launch() {
         .mount(&server)
         .await;
 
-    scale(&fixture.svc).await.unwrap();
+    scale(from_ref(&fixture.svc)).await.unwrap();
 
     assert!(
         fixture
@@ -296,8 +297,10 @@ async fn pending_pod_is_removed_once_demand_is_gone() {
         Some(1),
     )
     .await;
+    let workers = envelope(json!([]));
+    mount(&server, "GET", "/api/v1/teams/ops/workers", workers, None).await;
 
-    scale(svc).await.unwrap();
+    scale(from_ref(svc)).await.unwrap();
 
     let stored = svc.state.launch("ops", launch.id).await.unwrap().unwrap();
     assert_eq!(stored.state, LaunchState::Cancelled);
@@ -370,7 +373,7 @@ async fn catch_up_follows_pod_phases() {
         .await;
     }
 
-    catch_up(svc).await;
+    catch_up(from_ref(svc)).await;
 
     let state = |id| async move { svc.state.launch("ops", id).await.unwrap().unwrap().state };
     assert_eq!(state(finished.id).await, LaunchState::Completed);

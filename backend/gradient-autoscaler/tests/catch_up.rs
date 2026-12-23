@@ -10,6 +10,7 @@ use gradient_autoscaler::service::ConnectionService;
 use gradient_autoscaler::setup::setup;
 use gradient_autoscaler::state::{Launch, LaunchState, SecretKind};
 use serde_json::{Value, json};
+use std::slice::from_ref;
 use std::sync::Arc;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
@@ -292,7 +293,7 @@ async fn catch_up_closes_launch_missed_by_webhook() {
     )
     .await;
 
-    catch_up(&svc).await;
+    catch_up(from_ref(&svc)).await;
 
     let state = |id| {
         let svc = &svc;

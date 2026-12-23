@@ -22,24 +22,6 @@ pub struct TeamDemand {
     pub eval: u32,
 }
 
-impl TeamDemand {
-    pub fn restricted_to(mut self, caps: WorkerCapabilities) -> Self {
-        if !caps.build {
-            self.builds.clear();
-        }
-        for (enabled, count) in [
-            (caps.network, &mut self.network),
-            (caps.network && caps.secrets, &mut self.secrets),
-            (caps.eval, &mut self.eval),
-        ] {
-            if !enabled {
-                *count = 0;
-            }
-        }
-        self
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct UnmetRequirement {
     pub architecture: String,
@@ -61,6 +43,8 @@ pub struct WorkerLive {
     pub max_concurrent_builds: u32,
     #[serde(default)]
     pub ram_total_mb: Option<u64>,
+    #[serde(default)]
+    pub draining: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -237,57 +221,6 @@ mod tests {
         assert_eq!(
             worker_server_url(&http).unwrap(),
             "ws://10.0.0.2:3000/proto"
-        );
-    }
-
-    #[test]
-    fn demand_excludes_roles_this_connection_cannot_supply() {
-        let demand = TeamDemand {
-            network: 1,
-            secrets: 2,
-            eval: 3,
-            builds: vec![UnmetRequirement {
-                architecture: "x86_64-linux".into(),
-                required_features: vec![],
-                build_count: 4,
-            }],
-        };
-        assert_eq!(
-            demand.clone().restricted_to(WorkerCapabilities::default()),
-            demand
-        );
-        let build_only = demand.clone().restricted_to(WorkerCapabilities {
-            secrets: false,
-            eval: false,
-            ..Default::default()
-        });
-        assert_eq!(build_only.builds, demand.builds);
-        assert_eq!(
-            (build_only.network, build_only.secrets, build_only.eval),
-            (1, 0, 0)
-        );
-        let without_network = demand.clone().restricted_to(WorkerCapabilities {
-            network: false,
-            ..Default::default()
-        });
-        assert_eq!(without_network.builds, demand.builds);
-        assert_eq!(
-            (
-                without_network.network,
-                without_network.secrets,
-                without_network.eval
-            ),
-            (0, 0, 3)
-        );
-        assert_eq!(
-            demand.restricted_to(WorkerCapabilities {
-                build: false,
-                network: false,
-                secrets: false,
-                exec: false,
-                eval: false,
-            }),
-            TeamDemand::default()
         );
     }
 }

@@ -212,6 +212,10 @@ impl Config {
 
     pub fn parse(raw: &str) -> anyhow::Result<Config> {
         let config: Config = serde_json::from_str(raw).context("parsing config")?;
+        if config.catch_up_interval == 0 {
+            bail!("catchUpInterval must be greater than zero");
+        }
+
         let mut names = HashSet::new();
         for connection in &config.connections {
             if !names.insert(connection.name.as_str()) {
@@ -491,5 +495,13 @@ mod tests {
             kubernetes.pools["x86"].features,
             ["benchmark", "big-parallel", "nixos-test"]
         );
+    }
+
+    #[test]
+    fn config_rejects_a_catch_up_interval_of_zero() {
+        let raw = with_connections(&connection("a", GITHUB));
+        let zero = raw.replace("{\"listen\"", "{\"catchUpInterval\":0,\"listen\"");
+        let error = Config::parse(&zero).unwrap_err().to_string();
+        assert!(error.contains("catchUpInterval"), "{error}");
     }
 }

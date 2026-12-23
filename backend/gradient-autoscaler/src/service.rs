@@ -3,7 +3,7 @@ use crate::gradient::GradientClient;
 use crate::kinds::{Kind, apply_learned};
 use crate::launcher::Launcher;
 use crate::state::State;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use tokio::sync::Notify;
 use url::Url;
 
@@ -13,7 +13,7 @@ pub struct ConnectionService {
     pub gradient: GradientClient,
     pub launcher: Launcher,
     pub state: State,
-    pub wake: Notify,
+    pub wake: Arc<Notify>,
     discovered_kinds: RwLock<Vec<Kind>>,
 }
 
@@ -24,6 +24,7 @@ impl ConnectionService {
         gradient: GradientClient,
         launcher: Launcher,
         state: State,
+        wake: Arc<Notify>,
     ) -> ConnectionService {
         let discovered_kinds = RwLock::new(launcher.initial_kinds());
         ConnectionService {
@@ -32,7 +33,7 @@ impl ConnectionService {
             gradient,
             launcher,
             state,
-            wake: Notify::new(),
+            wake,
             discovered_kinds,
         }
     }
@@ -48,6 +49,10 @@ impl ConnectionService {
 
     pub async fn kinds(&self) -> anyhow::Result<Vec<Kind>> {
         let mut kinds = self.discovered_kinds.read().expect("kinds lock").clone();
+        if self.launcher.github().is_none() {
+            return Ok(kinds);
+        }
+
         let labels: Vec<String> = kinds.iter().map(|kind| kind.label.clone()).collect();
         for label in labels {
             if let Some(profile) = self.state.profile(&self.conn.name, &label).await? {
