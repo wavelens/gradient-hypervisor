@@ -58,7 +58,7 @@ pub fn kubernetes() -> Kubernetes {
         "image": "registry.example.com/gradient-worker:2.0.0",
         "pools": {
             "arm": { "system": "aarch64-linux", "memory": "8Gi" },
-            "x86": { "system": "x86_64-linux", "features": ["kvm"], "cpu": "4" },
+            "x86": { "system": "x86_64-linux", "features": ["kvm"], "cpu": "4", "privileged": true },
         },
     }))
     .unwrap()

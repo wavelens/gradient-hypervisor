@@ -27,7 +27,7 @@ connections:
           memory: 32Gi
           privileged: true
           nodeSelector:
-            kubernetes.io/arch: amd64
+            node-pool: privileged-builders
           podOptions:
             volumes:
               - name: credentials
@@ -51,8 +51,6 @@ connections:
                     fieldPath: spec.nodeName
         arm:
           system: aarch64-linux
-          nodeSelector:
-            kubernetes.io/arch: arm64
   actions:
     gradientUrl: https://gradient.example.com
     team: platform

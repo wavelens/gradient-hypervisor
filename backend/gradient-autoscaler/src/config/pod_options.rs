@@ -11,21 +11,8 @@ pub(crate) const PEERS_VOLUME: &str = "peers";
 pub(crate) const STATE_VOLUME: &str = "state";
 pub(crate) const PEERS_DIR: &str = "/run/secrets/gradient";
 pub(crate) const STATE_DIR: &str = "/var/lib/gradient-worker";
-pub(crate) const CONTROLLED_ENV: &[&str] = &[
-    "GRADIENT_WORKER_SERVER_URL",
-    "GRADIENT_WORKER_ID",
-    "GRADIENT_WORKER_PEERS_FILE",
-    "GRADIENT_WORKER_BASE_DIR",
-    "GRADIENT_WORKER_CAPABILITIES_BUILD",
-    "GRADIENT_WORKER_CAPABILITIES_NETWORK",
-    "GRADIENT_WORKER_CAPABILITIES_SECRETS",
-    "GRADIENT_WORKER_CAPABILITIES_EXEC",
-    "GRADIENT_WORKER_CAPABILITIES_EVAL",
-    "GRADIENT_WORKER_BUILD_MAX_CONCURRENT",
-    "GRADIENT_WORKER_IDLE_TIMEOUT",
-    "GRADIENT_WORKER_MAX_LIFETIME",
-    "NIX_CONFIG",
-];
+const CONTROLLED_ENV_PREFIXES: [&str; 2] = ["GRADIENT_WORKER_", "NIX_"];
+const IMAGE_DIRS: [&str; 3] = ["/bin", "/etc", "/nix"];
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -51,7 +38,11 @@ impl PodOptions {
             }
         }
 
-        let mut paths = vec![Path::new(PEERS_DIR), Path::new(STATE_DIR)];
+        let mut paths: Vec<&Path> = [PEERS_DIR, STATE_DIR]
+            .into_iter()
+            .chain(IMAGE_DIRS)
+            .map(Path::new)
+            .collect();
         for mount in &self.volume_mounts {
             if !volumes.contains(mount.name.as_str()) {
                 bail!("mount {:?} must reference an additional volume", mount.name);
@@ -75,8 +66,13 @@ impl PodOptions {
         let mut names = HashSet::new();
         for env in &self.env {
             let name = env.name.as_str();
-            if CONTROLLED_ENV.contains(&name) {
-                bail!("environment {name:?} is controlled by the autoscaler");
+            if CONTROLLED_ENV_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                bail!(
+                    "{name}: Names of environment variables that start with GRADIENT_WORKER_ or NIX_ belong to the autoscaler"
+                );
             }
             if !names.insert(name) {
                 bail!("environment {name:?} is defined twice");
@@ -135,6 +131,7 @@ mod tests {
                 {"name": "cache", "emptyDir": {}}
             ]}),
             json!({"env": [{"name": "NIX_CONFIG", "value": "override"}]}),
+            json!({"env": [{"name": "NIX_CONF_DIR", "value": "/config"}]}),
             json!({"env": [{"name": "GRADIENT_WORKER_CAPABILITIES_EXEC", "value": "true"}]}),
             json!({"env": [{"name": "EXTRA"}, {"name": "EXTRA"}]}),
             json!({"volumeMounts": [{"name": "peers", "mountPath": "/extra"}]}),
@@ -154,6 +151,9 @@ mod tests {
             "/run//secrets/./gradient/peers",
             STATE_DIR,
             "/var/lib/gradient-worker/child",
+            "/etc/nix",
+            "/nix",
+            "/bin/nix",
         ] {
             assert!(
                 validate(json!({

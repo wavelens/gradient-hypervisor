@@ -11,9 +11,7 @@ use crate::setup::report;
 use crate::state::Launch;
 use anyhow::Context;
 use client::KubernetesClient;
-use pod::{
-    CONNECTION_LABEL, LAUNCH_LABEL, WorkerPod, nix_config, peers_secret, pod_name, progress_of,
-};
+use pod::{CONNECTION_LABEL, LAUNCH_LABEL, WorkerPod, peers_secret, pod_name, progress_of};
 use std::collections::HashSet;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -128,20 +126,13 @@ impl KubernetesLauncher {
             .context("the launch closed during worker registration")?;
         let server_url = worker_server_url(&svc.conn.gradient_url)?;
         let manifest = WorkerPod {
-            capabilities: svc.conn.worker_capabilities,
-            connection: &svc.conn.name,
+            connection: &svc.conn,
             launch_id: launch.id,
             pool_name: &launch.label,
             pool,
             cluster: &self.config,
             server_url: &server_url,
             worker_id: worker.id,
-            idle_timeout: svc.conn.idle_timeout,
-            max_lifetime: svc.conn.max_lifetime,
-            nix_config: nix_config(
-                &svc.conn.worker_substituters,
-                &svc.conn.worker_trusted_public_keys,
-            ),
         }
         .manifest();
         let pod = self.client.create_pod(&manifest).await?;
