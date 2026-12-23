@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+const BUILTIN_SYSTEM: &str = "builtin";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub systems: Vec<String>,
@@ -37,27 +39,10 @@ pub fn apply_learned(kinds: &mut [Kind], label: &str, profile: Profile) {
 }
 
 pub fn covers(profile: &Profile, system: &str, required: &[String]) -> bool {
-    profile.systems.iter().any(|s| s == system)
+    (system == BUILTIN_SYSTEM || profile.systems.iter().any(|s| s == system))
         && required
             .iter()
             .all(|feature| profile.features.contains(feature))
-}
-
-pub fn cheapest<'a>(
-    kinds: &'a [Kind],
-    allowed: &[String],
-    system: &str,
-    required: &[String],
-) -> Option<&'a Kind> {
-    kinds
-        .iter()
-        .filter(|kind| allowed.contains(&kind.label))
-        .filter(|kind| {
-            kind.profile
-                .as_ref()
-                .is_some_and(|p| covers(p, system, required))
-        })
-        .min_by_key(|kind| kind.cost)
 }
 
 #[cfg(test)]
@@ -67,38 +52,6 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).to_owned()).collect()
-    }
-
-    fn self_hosted_with_profile(label: &str, system: &str) -> Kind {
-        Kind {
-            label: label.into(),
-            cost: 0,
-            profile: Some(Profile::new(system, &["big-parallel"], 8, Some(32768))),
-        }
-    }
-
-    #[test]
-    fn cheapest_prefers_self_hosted_then_standard() {
-        let mut kinds = standard_kinds();
-        kinds.push(self_hosted_with_profile("rack-1", "x86_64-linux"));
-        let both = strings(&["ubuntu-latest", "rack-1"]);
-
-        let pick = cheapest(&kinds, &both, "x86_64-linux", &strings(&["big-parallel"])).unwrap();
-        assert_eq!(pick.label, "rack-1");
-
-        let pick = cheapest(&kinds, &both, "x86_64-linux", &strings(&["kvm"])).unwrap();
-        assert_eq!(pick.label, "ubuntu-latest");
-    }
-
-    #[test]
-    fn macos_not_chosen_unless_allowed() {
-        let kinds = standard_kinds();
-        let defaults = strings(&["ubuntu-latest", "ubuntu-24.04-arm"]);
-        assert!(cheapest(&kinds, &defaults, "aarch64-darwin", &[]).is_none());
-
-        let with_macos = strings(&["ubuntu-latest", "macos-latest"]);
-        let pick = cheapest(&kinds, &with_macos, "aarch64-darwin", &[]).unwrap();
-        assert_eq!(pick.label, "macos-latest");
     }
 
     #[test]
@@ -120,6 +73,7 @@ mod tests {
             &strings(&["big-parallel", "kvm"])
         ));
         assert!(!covers(&profile, "x86_64-linux", &[]));
+        assert!(covers(&profile, "builtin", &[]));
     }
 
     #[test]
@@ -127,17 +81,6 @@ mod tests {
         let mut kinds = standard_kinds();
         let learned = Profile::new("x86_64-linux", &["kvm"], 2, Some(8192));
         apply_learned(&mut kinds, "ubuntu-latest", learned.clone());
-
-        let allowed = strings(&["ubuntu-latest"]);
-        assert!(
-            cheapest(
-                &kinds,
-                &allowed,
-                "x86_64-linux",
-                &strings(&["big-parallel"])
-            )
-            .is_none()
-        );
         assert_eq!(kinds[0].profile, Some(learned));
     }
 }

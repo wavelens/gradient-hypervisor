@@ -1,6 +1,6 @@
-use anyhow::Context;
+use anyhow::{Context, bail, ensure};
 use clap::Parser;
-use gradient_autoscaler::catch_up::run_connection;
+use gradient_autoscaler::catch_up::run_team_connections;
 use gradient_autoscaler::config::{Config, Connection, LauncherConfig};
 use gradient_autoscaler::github::GitHubLauncher;
 use gradient_autoscaler::github::client::GitHubClient;
@@ -12,9 +12,13 @@ use gradient_autoscaler::kubernetes::client::KubernetesClient;
 use gradient_autoscaler::launcher::Launcher;
 use gradient_autoscaler::service::ConnectionService;
 use gradient_autoscaler::state::State;
+use std::collections::BTreeMap;
+use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
@@ -37,18 +41,23 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("creating state directory {}", config.state_dir.display()))?;
     let state = State::open(&config.state_dir.join("state.sqlite")).await?;
 
-    let mut services = Vec::new();
+    let mut teams: BTreeMap<(&Url, &str), Vec<Arc<ConnectionService>>> = BTreeMap::new();
     for conn in &config.connections {
-        services.push(Arc::new(service(
+        let team = teams.entry((&conn.gradient_url, &conn.team)).or_default();
+        let wake = team.first().map(|svc| svc.wake.clone()).unwrap_or_default();
+        team.push(Arc::new(service(
             conn.clone(),
             &config.public_url,
             state.clone(),
+            wake,
         )?));
     }
 
+    let services = teams.values().flatten().cloned().collect();
     let interval = Duration::from_secs(config.catch_up_interval);
-    for svc in &services {
-        tokio::spawn(run_connection(svc.clone(), interval));
+    let mut loops = JoinSet::new();
+    for team in teams.into_values() {
+        loops.spawn(run_team_connections(team, interval));
     }
 
     let app = Arc::new(App::new(services, OidcVerifier::github()));
@@ -56,13 +65,19 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("listening on {}", config.listen))?;
     tracing::info!(listen = %config.listen, connections = config.connections.len(), "gradient-autoscaler started");
-    axum::serve(listener, router(app))
-        .with_graceful_shutdown(shutdown())
-        .await?;
-    Ok(())
+    let server = axum::serve(listener, router(app)).with_graceful_shutdown(shutdown());
+    tokio::select! {
+        result = server.into_future() => Ok(result?),
+        Some(ended) = loops.join_next() => bail!("The loop that launched the team's workers ended: {ended:?}"),
+    }
 }
 
-fn service(conn: Connection, public_url: &Url, state: State) -> anyhow::Result<ConnectionService> {
+fn service(
+    conn: Connection,
+    public_url: &Url,
+    state: State,
+    wake: Arc<Notify>,
+) -> anyhow::Result<ConnectionService> {
     let gradient = GradientClient::new(conn.gradient_url.clone(), read_secret(&conn.api_key_file)?);
     let launcher = match &conn.launcher {
         LauncherConfig::GitHubActions(github) => {
@@ -82,13 +97,16 @@ fn service(conn: Connection, public_url: &Url, state: State) -> anyhow::Result<C
         gradient,
         launcher,
         state,
+        wake,
     ))
 }
 
 fn read_secret(path: &Path) -> anyhow::Result<String> {
     let secret =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(secret.trim().to_owned())
+    let secret = secret.trim();
+    ensure!(!secret.is_empty(), "The file {} is empty.", path.display());
+    Ok(secret.to_owned())
 }
 
 async fn shutdown() {

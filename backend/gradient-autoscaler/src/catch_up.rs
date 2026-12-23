@@ -11,41 +11,63 @@ use tokio::time::{MissedTickBehavior, sleep, timeout};
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const WORKER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 
-pub async fn run_connection(svc: Arc<ConnectionService>, interval: Duration) {
+pub async fn run_team_connections(team: Vec<Arc<ConnectionService>>, interval: Duration) {
+    let Some(wake) = team.first().map(|svc| svc.wake.clone()) else {
+        return;
+    };
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut worker_check = tokio::time::interval(WORKER_CHECK_INTERVAL);
     worker_check.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            _ = ticker.tick() => catch_up(&svc).await,
-            () = svc.wake.notified() => {
+            _ = ticker.tick() => catch_up(&team).await,
+            () = wake.notified() => {
                 sleep(DEBOUNCE).await;
-                let _ = timeout(Duration::ZERO, svc.wake.notified()).await;
-                reconcile_and_scale(&svc).await;
+                let _ = timeout(Duration::ZERO, wake.notified()).await;
+                reconcile_and_scale(&team).await;
             }
-            _ = worker_check.tick() => check_workers(&svc).await,
+            _ = worker_check.tick() => {
+                for svc in &team {
+                    check_workers(svc).await;
+                }
+            }
         }
     }
 }
 
-pub async fn catch_up(svc: &ConnectionService) {
-    setup(svc).await;
-    reconcile_and_scale(svc).await;
-}
-
-async fn reconcile_and_scale(svc: &ConnectionService) {
-    if let Err(error) = reconcile(svc).await {
-        tracing::warn!(connection = %svc.conn.name, "reconciling launches: {error:#}");
+pub async fn catch_up(team: &[Arc<ConnectionService>]) {
+    for svc in team {
+        setup(svc).await;
     }
 
-    if let Err(error) = scale(svc).await {
-        tracing::warn!(connection = %svc.conn.name, "scaling: {error:#}");
+    reconcile_and_scale(team).await;
+}
+
+async fn reconcile_and_scale(team: &[Arc<ConnectionService>]) {
+    for svc in team {
+        if let Err(error) = reconcile(svc).await {
+            tracing::warn!(connection = %svc.conn.name, "reconciling launches: {error:#}");
+        }
+    }
+
+    if let Err(error) = scale(team).await {
+        let team = team.first().map(|svc| svc.conn.team.as_str());
+        tracing::warn!(team, "scaling: {error:#}");
     }
 }
 
 async fn check_workers(svc: &ConnectionService) {
-    if let Err(error) = record_connected_workers(svc).await {
+    let result = async {
+        let open = svc.state.open_launches(&svc.conn.name).await?;
+        let mut waiting = open.iter().filter(|l| l.state < LaunchState::Connected);
+        if waiting.any(|launch| launch.worker_id.is_some()) {
+            record_connected_workers(svc).await?;
+        }
+
+        anyhow::Ok(())
+    };
+    if let Err(error) = result.await {
         tracing::warn!(connection = %svc.conn.name, "reading team workers: {error:#}");
     }
 }

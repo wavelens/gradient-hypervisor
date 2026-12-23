@@ -127,6 +127,7 @@ pub async fn github_service(server_uri: &str) -> Arc<ConnectionService> {
         GradientClient::new(url, "GRADkey".into()),
         Launcher::GitHub(GitHubLauncher::new(config, client)),
         State::memory().await.unwrap(),
+        Arc::default(),
     ))
 }
 
@@ -157,6 +158,7 @@ pub async fn kubernetes_service_with_config(
         GradientClient::new(url, "GRADkey".into()),
         Launcher::Kubernetes(KubernetesLauncher::new(config, client)),
         State::memory().await.unwrap(),
+        Arc::default(),
     ));
     KubernetesService { svc, _token: token }
 }

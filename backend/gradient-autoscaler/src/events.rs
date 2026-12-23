@@ -4,6 +4,7 @@ use crate::rest::status_of;
 use crate::service::ConnectionService;
 use crate::state::{Launch, LaunchState};
 use reqwest::StatusCode;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub async fn finish_launch(svc: &ConnectionService, launch: &Launch) -> anyhow::Result<()> {
@@ -60,26 +61,30 @@ pub async fn delete_worker(svc: &ConnectionService, launch: &Launch) -> anyhow::
     }
 }
 
-pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result<()> {
-    let waiting: Vec<Launch> = svc
-        .state
-        .open_launches(&svc.conn.name)
-        .await?
-        .into_iter()
-        .filter(|launch| launch.worker_id.is_some() && launch.state < LaunchState::Connected)
-        .collect();
-    if waiting.is_empty() {
-        return Ok(());
+pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result<HashSet<Uuid>> {
+    let mut unavailable_launches = HashSet::new();
+    let mut launches = svc.state.open_launches(&svc.conn.name).await?;
+    launches.retain(|launch| launch.worker_id.is_some());
+    if launches.is_empty() {
+        return Ok(unavailable_launches);
     }
 
     let workers = svc.gradient.team_workers(&svc.conn.team).await?;
-    for launch in waiting {
+    for launch in launches {
         let worker_id = launch.worker_id.map(|id| id.to_string());
-        let Some(live) = workers
+        let live = workers
             .iter()
             .find(|worker| Some(&worker.worker_id) == worker_id.as_ref())
-            .and_then(|worker| worker.live.clone())
-        else {
+            .and_then(|worker| worker.live.clone());
+        if launch.state == LaunchState::Connected {
+            if live.is_none_or(|live| live.draining) {
+                unavailable_launches.insert(launch.id);
+            }
+
+            continue;
+        }
+
+        let Some(live) = live else {
             continue;
         };
         if svc.conn.worker_capabilities.build {
@@ -87,16 +92,18 @@ pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result
                 continue;
             }
 
-            let profile = Profile {
-                systems: live.architectures,
-                features: live.system_features,
-                max_jobs: live.max_concurrent_builds,
-                ram_mb: live.ram_total_mb,
-            };
-            svc.state
-                .put_profile(&svc.conn.name, &launch.label, &profile)
-                .await?;
-            tracing::info!(connection = %svc.conn.name, label = %launch.label, ?profile, "worker connected; profile learned");
+            if svc.launcher.github().is_some() {
+                let profile = Profile {
+                    systems: live.architectures,
+                    features: live.system_features,
+                    max_jobs: live.max_concurrent_builds,
+                    ram_mb: live.ram_total_mb,
+                };
+                svc.state
+                    .put_profile(&svc.conn.name, &launch.label, &profile)
+                    .await?;
+                tracing::info!(connection = %svc.conn.name, label = %launch.label, ?profile, "worker connected; profile learned");
+            }
         }
 
         svc.state
@@ -104,5 +111,5 @@ pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result
             .await?;
     }
 
-    Ok(())
+    Ok(unavailable_launches)
 }
