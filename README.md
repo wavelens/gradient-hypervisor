@@ -9,6 +9,7 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 - A `worker.demand` webhook from Gradient wakes the service, and a catch-up check runs every `catchUpInterval` seconds.
 - A worker starts only for a missing capability: a system, a system feature, or network, secrets and evaluation access that no connected worker eligible for the project offers. A busy but capable worker starts nothing.
 - Workers exit after `idleTimeout` seconds without a job or after `maxLifetime` seconds. A worker that has not started yet is stopped again once its demand is gone.
+- Runs or pods that can't get a machine within 30 minutes stop and count as failures.
 - The service deletes the team worker of a launch after the launch ends, and only deletes workers it registered.
 - Two launches of one runner label or pool that end without their worker connecting within 30 minutes pause that label for 10 minutes.
 

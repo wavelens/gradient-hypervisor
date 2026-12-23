@@ -4,7 +4,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 use std::path::Path;
 use std::str::FromStr;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -16,6 +16,7 @@ pub enum LaunchState {
     Queued,
     Running,
     Connected,
+    Cancelling,
     Completed,
     Failed,
     Cancelled,
@@ -45,6 +46,7 @@ const OPEN_STATES: [LaunchState; 4] = [
     LaunchState::Running,
     LaunchState::Connected,
 ];
+const ENDED_LAUNCH_RETENTION: Duration = Duration::days(1);
 
 impl LaunchState {
     pub fn as_str(self) -> &'static str {
@@ -53,6 +55,7 @@ impl LaunchState {
             LaunchState::Queued => "queued",
             LaunchState::Running => "running",
             LaunchState::Connected => "connected",
+            LaunchState::Cancelling => "cancelling",
             LaunchState::Completed => "completed",
             LaunchState::Failed => "failed",
             LaunchState::Cancelled => "cancelled",
@@ -75,6 +78,7 @@ impl FromStr for LaunchState {
         [
             OPEN_STATES.as_slice(),
             &[
+                LaunchState::Cancelling,
                 LaunchState::Completed,
                 LaunchState::Failed,
                 LaunchState::Cancelled,
@@ -214,6 +218,35 @@ impl State {
         rows.iter().map(Launch::from_row).collect()
     }
 
+    pub async fn cancelling_launches(&self, connection: &str) -> anyhow::Result<Vec<Launch>> {
+        let rows = sqlx::query("SELECT * FROM launch WHERE connection = ? AND state = ?")
+            .bind(connection)
+            .bind(LaunchState::Cancelling.as_str())
+            .fetch_all(&self.0)
+            .await?;
+        rows.iter().map(Launch::from_row).collect()
+    }
+
+    pub async fn delete_old_ended_launches(&self, connection: &str) -> anyhow::Result<()> {
+        sqlx::query(
+            "DELETE FROM launch WHERE connection = ? AND state IN (?, ?, ?) AND updated_at < ?",
+        )
+        .bind(connection)
+        .bind(LaunchState::Completed.as_str())
+        .bind(LaunchState::Failed.as_str())
+        .bind(LaunchState::Cancelled.as_str())
+        .bind(now() - ENDED_LAUNCH_RETENTION.whole_seconds())
+        .execute(&self.0)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn store_github_run_id(&self, id: Uuid, run_id: u64) -> anyhow::Result<bool> {
+        let change = format!("external_id = '{run_id}'");
+        self.update_open_launch(id, &change, "external_id = id")
+            .await
+    }
+
     pub async fn advance_launch(&self, id: Uuid, to: LaunchState) -> anyhow::Result<bool> {
         let earlier: Vec<LaunchState> = OPEN_STATES.into_iter().filter(|s| *s < to).collect();
         self.move_launch(id, to, &earlier, "").await
@@ -225,7 +258,13 @@ impl State {
 
     pub async fn claim_cancel(&self, id: Uuid) -> anyhow::Result<bool> {
         let waiting = [LaunchState::Dispatched, LaunchState::Queued];
-        self.move_launch(id, LaunchState::Cancelled, &waiting, " AND swapped = 0")
+        self.move_launch(id, LaunchState::Cancelling, &waiting, " AND swapped = 0")
+            .await
+    }
+
+    pub async fn finish_cancel(&self, id: Uuid) -> anyhow::Result<bool> {
+        let cancelling = [LaunchState::Cancelling];
+        self.move_launch(id, LaunchState::Cancelled, &cancelling, "")
             .await
     }
 
@@ -372,7 +411,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::Duration;
 
     #[tokio::test]
     async fn mark_swapped_only_once() {
@@ -555,5 +593,35 @@ mod tests {
             Some(profile)
         );
         assert_eq!(state.profile("b", "ubuntu-latest").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn only_old_ended_launches_are_deleted() {
+        let state = State::memory().await.unwrap();
+        let mut stored = Vec::new();
+        for (external_id, launch_state) in [
+            ("1", LaunchState::Failed),
+            ("2", LaunchState::Cancelling),
+            ("3", LaunchState::Connected),
+        ] {
+            let launch = Launch {
+                state: launch_state,
+                ..Launch::new("a", external_id, "ubuntu-latest")
+            };
+            state.insert_launch(&launch).await.unwrap();
+            stored.push(launch.id);
+        }
+
+        state.delete_old_ended_launches("a").await.unwrap();
+        assert!(state.launch("a", stored[0]).await.unwrap().is_some());
+
+        sqlx::query("UPDATE launch SET updated_at = 0")
+            .execute(&state.0)
+            .await
+            .unwrap();
+        state.delete_old_ended_launches("a").await.unwrap();
+        assert!(state.launch("a", stored[0]).await.unwrap().is_none());
+        assert!(state.launch("a", stored[1]).await.unwrap().is_some());
+        assert!(state.launch("a", stored[2]).await.unwrap().is_some());
     }
 }

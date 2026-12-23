@@ -1,4 +1,4 @@
-use crate::events::{delete_worker, record_connected_workers};
+use crate::events::{finish_launch_cancellation, record_connected_workers};
 use crate::gradient::TeamDemand;
 use crate::kinds::Kind;
 use crate::planner::{ConnectionPlanInput, Limits, NoWorkerReason, backed_off_labels, plan};
@@ -99,16 +99,7 @@ async fn cancel(svc: &ConnectionService, launch: &Launch) {
         }
     }
 
-    let result = match svc.launcher.cancel(launch).await {
-        Ok(()) => delete_worker(svc, launch).await,
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => {
-            tracing::info!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelled unneeded launch")
-        }
-        Err(error) => {
-            tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelling launch: {error:#}")
-        }
+    if let Err(error) = finish_launch_cancellation(svc, launch).await {
+        tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelling launch: {error:#}");
     }
 }

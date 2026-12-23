@@ -28,6 +28,17 @@ pub async fn finish_launch(svc: &ConnectionService, launch: &Launch) -> anyhow::
     Ok(())
 }
 
+pub async fn finish_launch_cancellation(
+    svc: &ConnectionService,
+    launch: &Launch,
+) -> anyhow::Result<()> {
+    svc.launcher.cancel(launch).await?;
+    delete_worker(svc, launch).await?;
+    svc.state.finish_cancel(launch.id).await?;
+    tracing::info!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelled unneeded launch");
+    Ok(())
+}
+
 pub async fn register_worker_for_launch(
     svc: &ConnectionService,
     launch_id: Uuid,
