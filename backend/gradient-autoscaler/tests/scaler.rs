@@ -1,5 +1,6 @@
 mod common;
 
+use gradient_autoscaler::catch_up::catch_up;
 use gradient_autoscaler::config::{GitHubActions, WorkerCapabilities};
 use gradient_autoscaler::github::workflow::render;
 use gradient_autoscaler::scaler::scale;
@@ -8,6 +9,7 @@ use gradient_autoscaler::state::{Launch, LaunchState};
 use serde_json::{Value, json};
 use std::slice::from_ref;
 use std::sync::Arc;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -227,5 +229,113 @@ async fn draining_worker_is_replaced() {
             svc.state.open_launches("ops").await.unwrap().len(),
             launches
         );
+    }
+}
+
+async fn state_of(svc: &ConnectionService, launch: &Launch) -> LaunchState {
+    let stored = svc.state.launch("ops", launch.id).await.unwrap();
+    stored.unwrap().state
+}
+
+async fn mount_status(server: &MockServer, verb: &str, route: &str, status: u16, times: u64) {
+    Mock::given(method(verb))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(status))
+        .up_to_n_times(times)
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn failed_cancel_is_repeated_until_the_run_is_gone() {
+    for last_answer in [202, 404, 409] {
+        let server = MockServer::start().await;
+        demand(&server, json!([])).await;
+        let cancel = "/repos/acme/runners/actions/runs/55/cancel";
+        mount_status(&server, "POST", cancel, 502, 2).await;
+        mount_status(&server, "POST", cancel, last_answer, 1).await;
+        let svc = common::github_service(&server.uri()).await;
+        let launch = Launch::new("ops", "55", "ubuntu-latest");
+        svc.state.insert_launch(&launch).await.unwrap();
+
+        scale(from_ref(&svc)).await.unwrap();
+        assert!(svc.state.open_launches("ops").await.unwrap().is_empty());
+        assert!(!svc.state.mark_swapped(launch.id).await.unwrap());
+        for _ in 0..3 {
+            catch_up(from_ref(&svc)).await;
+        }
+
+        assert_eq!(state_of(&svc, &launch).await, LaunchState::Cancelled);
+    }
+}
+
+#[tokio::test]
+async fn runner_kind_pauses_after_two_failed_dispatches() {
+    let server = MockServer::start().await;
+    demand(
+        &server,
+        json!([{ "architecture": "x86_64-linux", "required_features": [], "build_count": 2 }]),
+    )
+    .await;
+    common::mount_repository(&server, true).await;
+    mount_workflow(&server, &render(env!("CARGO_PKG_VERSION"))).await;
+    Mock::given(method("POST"))
+        .and(path(DISPATCHES))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let svc = common::github_service(&server.uri()).await;
+
+    for _ in 0..4 {
+        scale(from_ref(&svc)).await.unwrap();
+        assert!(svc.state.open_launches("ops").await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn launch_without_a_run_id_is_closed_after_a_restart() {
+    let server = MockServer::start().await;
+    let svc = common::github_service(&server.uri()).await;
+    let id = Uuid::new_v4().to_string();
+    let launch = Launch::new("ops", &id, "ubuntu-latest");
+    svc.state.insert_launch(&launch).await.unwrap();
+
+    catch_up(from_ref(&svc)).await;
+
+    assert_eq!(state_of(&svc, &launch).await, LaunchState::Failed);
+}
+
+#[tokio::test]
+async fn run_without_a_runner_is_cancelled_after_half_an_hour() {
+    for (waited, state, cancels) in [
+        (Duration::minutes(29), LaunchState::Queued, 0),
+        (Duration::minutes(31), LaunchState::Failed, 1),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/acme/runners/actions/runs/55"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 55, "status": "queued", "conclusion": null
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/acme/runners/actions/runs/55/cancel"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(cancels)
+            .mount(&server)
+            .await;
+        let svc = common::github_service(&server.uri()).await;
+        let launch = Launch {
+            dispatched_at: OffsetDateTime::now_utc() - waited,
+            ..Launch::new("ops", "55", "ubuntu-latest")
+        };
+        svc.state.insert_launch(&launch).await.unwrap();
+
+        catch_up(from_ref(&svc)).await;
+
+        assert_eq!(state_of(&svc, &launch).await, state);
     }
 }

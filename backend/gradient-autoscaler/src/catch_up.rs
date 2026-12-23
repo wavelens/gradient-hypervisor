@@ -1,4 +1,6 @@
-use crate::events::{finish_launch, record_connected_workers};
+use crate::events::{
+    delete_worker, finish_launch, finish_launch_cancellation, record_connected_workers,
+};
 use crate::launcher::Progress;
 use crate::scaler::scale;
 use crate::service::ConnectionService;
@@ -6,10 +8,12 @@ use crate::setup::setup;
 use crate::state::LaunchState;
 use std::sync::Arc;
 use std::time::Duration;
+use time::OffsetDateTime;
 use tokio::time::{MissedTickBehavior, sleep, timeout};
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const WORKER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_MACHINE_WAIT: time::Duration = time::Duration::minutes(30);
 
 pub async fn run_team_connections(team: Vec<Arc<ConnectionService>>, interval: Duration) {
     let Some(wake) = team.first().map(|svc| svc.wake.clone()) else {
@@ -73,6 +77,12 @@ async fn check_workers(svc: &ConnectionService) {
 }
 
 async fn reconcile(svc: &ConnectionService) -> anyhow::Result<()> {
+    for launch in svc.state.cancelling_launches(&svc.conn.name).await? {
+        if let Err(error) = finish_launch_cancellation(svc, &launch).await {
+            tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelling launch: {error:#}");
+        }
+    }
+
     check_workers(svc).await;
     for launch in svc.state.open_launches(&svc.conn.name).await? {
         let progress = match svc.launcher.progress(&launch).await {
@@ -83,9 +93,19 @@ async fn reconcile(svc: &ConnectionService) -> anyhow::Result<()> {
             }
         };
         let advance = async |to| svc.state.advance_launch(launch.id, to).await.map(|_| ());
+        let waited = OffsetDateTime::now_utc() - launch.dispatched_at;
         let result = match progress {
             Progress::Ended => finish_launch(svc, &launch).await,
             Progress::Running => advance(LaunchState::Running).await,
+            Progress::Waiting if waited > MAX_MACHINE_WAIT => {
+                tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, label = %launch.label, "The worker got no machine in 30 minutes.");
+                let stopped = async {
+                    svc.launcher.cancel(&launch).await?;
+                    delete_worker(svc, &launch).await?;
+                    svc.state.close_launch(launch.id, LaunchState::Failed).await
+                };
+                stopped.await.map(|_| ())
+            }
             Progress::Waiting => advance(LaunchState::Queued).await,
         };
         if let Err(error) = result {

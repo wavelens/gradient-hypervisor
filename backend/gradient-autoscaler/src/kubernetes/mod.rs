@@ -13,10 +13,7 @@ use anyhow::Context;
 use client::KubernetesClient;
 use pod::{CONNECTION_LABEL, LAUNCH_LABEL, WorkerPod, peers_secret, pod_name, progress_of};
 use std::collections::HashSet;
-use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-
-const PENDING_LIMIT: Duration = Duration::minutes(30);
 
 pub struct KubernetesLauncher {
     pub config: Kubernetes,
@@ -71,15 +68,7 @@ impl KubernetesLauncher {
 
     pub async fn progress(&self, launch: &Launch) -> anyhow::Result<Progress> {
         let pod = self.client.pod(&launch.external_id).await?;
-        let progress = progress_of(pod.as_ref());
-        if progress == Progress::Waiting
-            && OffsetDateTime::now_utc() - launch.dispatched_at > PENDING_LIMIT
-        {
-            tracing::warn!(pod = %launch.external_id, "worker pod is still pending after {PENDING_LIMIT}");
-            return Ok(Progress::Ended);
-        }
-
-        Ok(progress)
+        Ok(progress_of(pod.as_ref()))
     }
 
     pub async fn remove(&self, launch: &Launch) -> anyhow::Result<()> {

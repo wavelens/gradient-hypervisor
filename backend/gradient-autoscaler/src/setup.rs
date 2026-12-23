@@ -11,6 +11,10 @@ pub async fn setup(svc: &ConnectionService) {
         "the Admin role in the team",
         gradient_hook(svc).await,
     );
+    if let Err(error) = svc.state.delete_old_ended_launches(&svc.conn.name).await {
+        tracing::warn!(connection = %svc.conn.name, "deleting old launches: {error:#}");
+    }
+
     if let Some(kinds) = svc.launcher.setup(svc).await {
         svc.set_kinds(kinds);
     }
