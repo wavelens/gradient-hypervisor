@@ -222,7 +222,10 @@ let
       namespace = mkOption {
         type = types.str;
         example = "gradient-workers";
-        description = "Namespace the worker pods and their token secrets live in.";
+        description = ''
+          The namespace for worker pods and their token Secrets. Create the namespace beforehand.
+          The service account can create pods that read those resources, so use a namespace with no other Secrets.
+        '';
       };
 
       image = mkOption {

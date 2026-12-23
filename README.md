@@ -14,13 +14,16 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 
 ### Kubernetes
 
-- Each pool in `kubernetes.pools` is one kind of worker pod with its system, features, job slots, resources, node selector and tolerations.
+- Each pool in `kubernetes.pools` is one kind of worker pod with its system, features, job slots, resources, node selector and tolerations. Workers report exactly the system and the features of their pool.
 - `maxJobs` sets the worker's concurrent build slots. A value of zero is rejected during configuration loading.
 - For each launch, the service registers a team worker and creates the pod `gradient-worker-<launch id>` with `restartPolicy: Never`. The worker token goes into a Secret of the same name that the pod owns, so deleting the pod deletes the token.
 - The service polls pod phases. A pod that exits, fails or cannot pull its image ends its launch, and the service deletes it.
 - The service needs `create`, `get`, `list` and `delete` on pods and `create` on secrets in the worker namespace.
-- Builds get the Nix sandbox and `/dev/kvm` when pods run with `privileged`.
-- Nix can fall back to unsandboxed builds when a pod can't create namespaces. Most clusters forbid that setup unless pods run with `privileged`.
+- Builds run as separate users. They can't read the worker token. Builds require a Nix sandbox, but most clusters only allow one in pods that have `privileged`. Builds fail without a sandbox. Set `sandboxFallback` on the pool to allow those builds.
+- Use `sandboxFallback` only for trusted projects. Builds without the sandbox share the worker's network and readable files.
+- Run pools with `privileged` only on dedicated nodes. A build that can leave the sandbox can take control of the node.
+- `ephemeralStorage` limits the disk of each pod to 50 GiB by default. A node needs that much free ephemeral storage to run the pod.
+- Pods use user namespaces in Kubernetes. The requirements are Kubernetes 1.33, containerd 2.0 and Linux 6.3 or later. Set `hostUsers` on older nodes.
 
 ### GitHub Actions
 
@@ -55,7 +58,10 @@ The worker image uses the `gradient` flake input. Match it to the server version
 
 `helm/gradient-autoscaler` deploys the autoscaler into a cluster: a Deployment with a state volume, its config, a Service, an optional Ingress for `/c/`, and a ServiceAccount with a Role in every worker namespace.
 
+Create the worker namespace before installation. Keep the worker namespace separate from the autoscaler namespace. A service account that can create pods can read every Secret in its namespace.
+
 ```sh
+kubectl create namespace gradient-workers
 kubectl create secret generic gradient-api-key --from-file=api-key=./api-key
 helm install autoscaler ./helm/gradient-autoscaler -f values.yaml
 ```

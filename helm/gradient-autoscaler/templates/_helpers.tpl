@@ -23,7 +23,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $namespaces := list -}}
 {{- range $name, $connection := .Values.connections -}}
 {{- if $connection.kubernetes -}}
-{{- $namespaces = append $namespaces ($connection.kubernetes.namespace | default $.Release.Namespace) -}}
+{{- $namespace := required (printf "connection %s: set kubernetes.namespace to a namespace for the worker pods" $name) $connection.kubernetes.namespace -}}
+{{- if eq $namespace $.Release.Namespace -}}
+{{- fail (printf "connection %s: Keep kubernetes.namespace different from the release namespace. The API key for the autoscaler is in that namespace." $name) -}}
+{{- end -}}
+{{- $namespaces = append $namespaces $namespace -}}
 {{- end -}}
 {{- end -}}
 {{- $namespaces | uniq | toJson -}}
@@ -32,16 +36,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "gradient-autoscaler.config" -}}
 {{- $connections := list -}}
 {{- range $name, $connection := .Values.connections -}}
-{{- if eq (and $connection.kubernetes $connection.githubActions | toString) "true" -}}
+{{- if and $connection.kubernetes $connection.githubActions -}}
 {{- fail (printf "connection %s: set exactly one of kubernetes and githubActions" $name) -}}
 {{- end -}}
 {{- $entry := omit $connection "apiKeySecret" "kubernetes" "githubActions" -}}
 {{- $_ := set $entry "name" $name -}}
 {{- $_ := set $entry "apiKeyFile" (printf "/run/secrets/gradient-autoscaler/%s/api-key" $name) -}}
 {{- if $connection.kubernetes -}}
-{{- $kubernetes := deepCopy $connection.kubernetes -}}
-{{- $_ := set $kubernetes "namespace" ($connection.kubernetes.namespace | default $.Release.Namespace) -}}
-{{- $_ := set $entry "kubernetes" $kubernetes -}}
+{{- $_ := set $entry "kubernetes" $connection.kubernetes -}}
 {{- else if $connection.githubActions -}}
 {{- $github := omit $connection.githubActions "tokenSecret" -}}
 {{- $_ := set $github "tokenFile" (printf "/run/secrets/gradient-autoscaler/%s/github-token" $name) -}}
