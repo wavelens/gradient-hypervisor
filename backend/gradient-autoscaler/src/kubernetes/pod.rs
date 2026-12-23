@@ -268,7 +268,7 @@ mod tests {
     fn cluster_fields() -> Value {
         json!({
             "namespace": "ci",
-            "image": "registry.example.com/gradient-worker:2.0.0",
+            "image": "registry.example.com/gradient-worker:2.1.1",
             "imagePullSecrets": ["registry"],
             "pools": { "x86": { "system": "x86_64-linux" } },
         })

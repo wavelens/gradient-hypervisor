@@ -17,7 +17,7 @@ connections:
       - gradient.example.com-1:AAAA
     kubernetes:
       namespace: gradient-workers
-      image: registry.example.com/gradient-worker:2.0.1
+      image: registry.example.com/gradient-worker:2.1.1
       pools:
         x86:
           system: x86_64-linux
