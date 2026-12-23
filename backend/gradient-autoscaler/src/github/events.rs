@@ -1,4 +1,4 @@
-use crate::events::{advance, finish_launch};
+use crate::events::finish_launch;
 use crate::service::ConnectionService;
 use crate::state::LaunchState;
 use serde::Deserialize;
@@ -38,9 +38,10 @@ pub async fn on_workflow_run(
         return Ok(());
     };
 
+    let advance = async |to| svc.state.advance_launch(launch.id, to).await.map(|_| ());
     match event.action.as_str() {
-        "requested" => advance(svc, &launch, LaunchState::Queued).await,
-        "in_progress" => advance(svc, &launch, LaunchState::Running).await,
+        "requested" => advance(LaunchState::Queued).await,
+        "in_progress" => advance(LaunchState::Running).await,
         "completed" => finish_launch(svc, &launch).await,
         _ => Ok(()),
     }
@@ -59,9 +60,10 @@ pub async fn on_workflow_job(
         return Ok(());
     };
 
+    let advance = async |to| svc.state.advance_launch(launch.id, to).await.map(|_| ());
     match event.action.as_str() {
-        "queued" => advance(svc, &launch, LaunchState::Queued).await,
-        "in_progress" => advance(svc, &launch, LaunchState::Running).await,
+        "queued" => advance(LaunchState::Queued).await,
+        "in_progress" => advance(LaunchState::Running).await,
         _ => Ok(()),
     }
 }

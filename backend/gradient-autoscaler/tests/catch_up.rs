@@ -4,6 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::PUBLIC_URL;
 use gradient_autoscaler::catch_up::catch_up;
+use gradient_autoscaler::events::record_connected_workers;
 use gradient_autoscaler::github::workflow::render;
 use gradient_autoscaler::service::ConnectionService;
 use gradient_autoscaler::setup::setup;
@@ -311,4 +312,55 @@ async fn catch_up_closes_launch_missed_by_webhook() {
         .unwrap()
         .unwrap();
     assert_eq!(learned.features, ["kvm"]);
+}
+
+async fn state_after_worker_reports(architectures: Value, build: bool) -> (LaunchState, bool) {
+    let server = MockServer::start().await;
+    let mut svc = service(&server).await;
+    Arc::get_mut(&mut svc)
+        .unwrap()
+        .conn
+        .worker_capabilities
+        .build = build;
+    let launch = Launch::new("ops", "41", "ubuntu-latest");
+    svc.state.insert_launch(&launch).await.unwrap();
+    let worker = Uuid::new_v4();
+    common::swap_with_worker(&svc, &launch, worker).await;
+    let workers = json!([{ "worker_id": worker, "live": {
+        "architectures": architectures, "system_features": [], "max_concurrent_builds": 1
+    } }]);
+    mount(
+        &server,
+        "GET",
+        "/api/v1/teams/ops/workers",
+        envelope(workers),
+        None,
+    )
+    .await;
+
+    record_connected_workers(&svc).await.unwrap();
+
+    let stored = svc.state.launch("ops", launch.id).await.unwrap().unwrap();
+    let learned = svc.state.profile("ops", "ubuntu-latest").await.unwrap();
+    (stored.state, learned.is_some())
+}
+
+#[tokio::test]
+async fn worker_is_learned_only_after_it_reported_its_systems() {
+    assert_eq!(
+        state_after_worker_reports(json!([]), true).await,
+        (LaunchState::Dispatched, false)
+    );
+    assert_eq!(
+        state_after_worker_reports(json!(["x86_64-linux"]), true).await,
+        (LaunchState::Connected, true)
+    );
+}
+
+#[tokio::test]
+async fn worker_that_cannot_build_connects_without_a_profile() {
+    assert_eq!(
+        state_after_worker_reports(json!([]), false).await,
+        (LaunchState::Connected, false)
+    );
 }

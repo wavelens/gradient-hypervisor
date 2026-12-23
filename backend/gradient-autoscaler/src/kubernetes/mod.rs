@@ -2,7 +2,7 @@ pub mod client;
 pub mod pod;
 
 use crate::config::{Kubernetes, Pool};
-use crate::events::{finish_launch, learn_profile, register_worker_for_launch};
+use crate::events::{finish_launch, register_worker_for_launch};
 use crate::gradient::worker_server_url;
 use crate::kinds::{Kind, Profile};
 use crate::launcher::Progress;
@@ -15,7 +15,6 @@ use pod::{
     CONNECTION_LABEL, LAUNCH_LABEL, WorkerPod, nix_config, peers_secret, pod_name, progress_of,
 };
 use std::collections::HashSet;
-use std::sync::Arc;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -62,20 +61,10 @@ impl KubernetesLauncher {
         None
     }
 
-    pub async fn launch(
-        &self,
-        svc: &Arc<ConnectionService>,
-        kinds: &[&Kind],
-    ) -> anyhow::Result<()> {
+    pub async fn launch(&self, svc: &ConnectionService, kinds: &[&Kind]) -> anyhow::Result<()> {
         for kind in kinds {
-            match self.start_pod(svc, kind).await {
-                Ok(launch_id) => {
-                    let learner = svc.clone();
-                    tokio::spawn(async move { learn_profile(&learner, launch_id).await });
-                }
-                Err(error) => {
-                    tracing::error!(connection = %svc.conn.name, pool = %kind.label, "starting worker pod: {error:#}")
-                }
+            if let Err(error) = self.start_pod(svc, kind).await {
+                tracing::error!(connection = %svc.conn.name, pool = %kind.label, "starting worker pod: {error:#}");
             }
         }
 
@@ -99,7 +88,7 @@ impl KubernetesLauncher {
         self.client.delete_pod(&launch.external_id).await
     }
 
-    async fn start_pod(&self, svc: &ConnectionService, kind: &Kind) -> anyhow::Result<Uuid> {
+    async fn start_pod(&self, svc: &ConnectionService, kind: &Kind) -> anyhow::Result<()> {
         let pool = self
             .config
             .pools
@@ -120,7 +109,7 @@ impl KubernetesLauncher {
         }
 
         tracing::info!(connection = %svc.conn.name, pod = %launch.external_id, pool = %kind.label, "started worker pod");
-        Ok(launch_id)
+        Ok(())
     }
 
     async fn create_pod(

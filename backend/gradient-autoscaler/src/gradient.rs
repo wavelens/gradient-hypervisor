@@ -50,9 +50,6 @@ pub struct UnmetRequirement {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TeamWorker {
     pub worker_id: String,
-    pub display_name: String,
-    #[serde(default)]
-    pub connected: bool,
     #[serde(default)]
     pub live: Option<WorkerLive>,
 }
@@ -77,9 +74,7 @@ pub struct RegisteredWorker {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TeamWebhook {
     pub id: Uuid,
-    pub name: String,
     pub url: String,
-    pub events: Vec<String>,
 }
 
 #[derive(Deserialize)]

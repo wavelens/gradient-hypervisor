@@ -3,9 +3,8 @@ use crate::kinds::Kind;
 use crate::planner::{Limits, backed_off_labels, plan};
 use crate::service::ConnectionService;
 use crate::state::Launch;
-use std::sync::Arc;
 
-pub async fn scale(svc: &Arc<ConnectionService>) -> anyhow::Result<()> {
+pub async fn scale(svc: &ConnectionService) -> anyhow::Result<()> {
     let conn = &svc.conn;
     let demand = svc
         .gradient

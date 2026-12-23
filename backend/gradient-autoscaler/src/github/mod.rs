@@ -14,7 +14,6 @@ use crate::service::ConnectionService;
 use crate::state::Launch;
 use client::{DispatchInputs, GitHubClient};
 use reqwest::StatusCode;
-use std::sync::Arc;
 use uuid::Uuid;
 use workflow::WORKFLOW_FILE;
 
@@ -40,11 +39,7 @@ impl GitHubLauncher {
         setup::setup(svc, self).await
     }
 
-    pub async fn launch(
-        &self,
-        svc: &Arc<ConnectionService>,
-        kinds: &[&Kind],
-    ) -> anyhow::Result<()> {
+    pub async fn launch(&self, svc: &ConnectionService, kinds: &[&Kind]) -> anyhow::Result<()> {
         let branch = self.client.repository_info().await?.default_branch;
         let worker_flake = self.worker_flake(svc).await?;
         for kind in kinds {
