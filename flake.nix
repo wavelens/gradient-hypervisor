@@ -38,6 +38,7 @@
       module = pkgs.callPackage ./nix/tests/module.nix {
         nixosModule = self.nixosModules.gradient-autoscaler;
       };
+      worker-image = import ./nix/tests/worker-image.nix { inherit pkgs mkWorkerImage; };
     });
 
     devShells = forAllSystems (pkgs: {
