@@ -52,6 +52,7 @@ impl WorkerPod<'_> {
                 "restartPolicy": "Never",
                 "automountServiceAccountToken": false,
                 "enableServiceLinks": false,
+                "hostUsers": self.pool.host_users,
                 "activeDeadlineSeconds": self.connection.max_lifetime + GRACE_SECONDS,
                 "nodeSelector": self.required_node_labels(),
                 "tolerations": self.pool.tolerations,
@@ -71,7 +72,7 @@ impl WorkerPod<'_> {
                 }],
                 "volumes": [
                     { "name": PEERS_VOLUME, "secret": { "secretName": name, "defaultMode": 0o400 } },
-                    { "name": STATE_VOLUME, "emptyDir": {} },
+                    { "name": STATE_VOLUME, "emptyDir": { "sizeLimit": self.pool.ephemeral_storage } },
                 ],
             },
         });
@@ -148,16 +149,13 @@ impl WorkerPod<'_> {
     }
 
     fn build_nix_config(&self) -> String {
-        [
-            ("system-features", &self.pool.features),
-            ("extra-substituters", &self.connection.worker_substituters),
-            (
-                "extra-trusted-public-keys",
-                &self.connection.worker_trusted_public_keys,
-            ),
-        ]
-        .map(|(setting, values)| format!("{setting} = {}", values.join(" ")))
-        .join("\n")
+        format!(
+            "sandbox-fallback = {}\nsystem-features = {}\nextra-substituters = {}\nextra-trusted-public-keys = {}",
+            self.pool.sandbox_fallback,
+            self.pool.features.join(" "),
+            self.connection.worker_substituters.join(" "),
+            self.connection.worker_trusted_public_keys.join(" "),
+        )
     }
 
     fn required_node_labels(&self) -> BTreeMap<&str, &str> {
@@ -175,7 +173,9 @@ impl WorkerPod<'_> {
     }
 
     fn resources(&self) -> Value {
-        let (mut requests, mut limits) = (Map::new(), Map::new());
+        let disk = json!(self.pool.ephemeral_storage);
+        let mut requests = Map::from_iter([("ephemeral-storage".to_owned(), disk)]);
+        let mut limits = requests.clone();
         if let Some(cpu) = &self.pool.cpu {
             requests.insert("cpu".into(), json!(cpu));
         }
@@ -268,7 +268,11 @@ mod tests {
     }
 
     fn pool() -> Pool {
-        serde_json::from_value(json!({
+        serde_json::from_value(pool_fields()).unwrap()
+    }
+
+    fn pool_fields() -> Value {
+        json!({
             "system": "x86_64-linux",
             "features": ["kvm"],
             "cpu": "4",
@@ -276,8 +280,16 @@ mod tests {
             "nodeSelector": { "builders": "true" },
             "tolerations": [{ "key": "builders", "operator": "Exists" }],
             "privileged": true,
-        }))
-        .unwrap()
+        })
+    }
+
+    fn pool_with(options: Value) -> Pool {
+        let mut fields = pool_fields();
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        serde_json::from_value(fields).unwrap()
     }
 
     fn manifest_of(pool: &Pool) -> Value {
@@ -338,11 +350,11 @@ mod tests {
         assert_eq!(container["securityContext"]["privileged"], true);
         assert_eq!(
             container["resources"]["requests"],
-            json!({ "cpu": "4", "memory": "16Gi" })
+            json!({ "cpu": "4", "memory": "16Gi", "ephemeral-storage": "50Gi" })
         );
         assert_eq!(
             container["resources"]["limits"],
-            json!({ "memory": "16Gi" })
+            json!({ "memory": "16Gi", "ephemeral-storage": "50Gi" })
         );
         assert_eq!(
             spec["volumes"][0]["secret"]["secretName"],
@@ -496,5 +508,33 @@ mod tests {
         let resources = manifest_of(&pool)["spec"]["containers"][0]["resources"].take();
         assert_eq!(resources["requests"]["devices.kubevirt.io/kvm"], "1");
         assert_eq!(resources["limits"]["devices.kubevirt.io/kvm"], "1");
+    }
+
+    #[test]
+    fn disk_of_the_pod_is_limited() {
+        for (pool, expected) in [
+            (pool(), "50Gi"),
+            (pool_with(json!({ "ephemeralStorage": "200Gi" })), "200Gi"),
+        ] {
+            let manifest = manifest_of(&pool);
+            let resources = &manifest["spec"]["containers"][0]["resources"];
+            assert_eq!(resources["limits"]["ephemeral-storage"], expected);
+            assert_eq!(
+                manifest["spec"]["volumes"][1]["emptyDir"]["sizeLimit"],
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_fallback_and_node_user_ids_are_opt_in() {
+        let manifest = manifest_of(&pool());
+        assert_eq!(manifest["spec"]["hostUsers"], false);
+        assert!(env_of(&manifest)["NIX_CONFIG"].contains("sandbox-fallback = false"));
+
+        let pool = pool_with(json!({ "sandboxFallback": true, "hostUsers": true }));
+        let manifest = manifest_of(&pool);
+        assert_eq!(manifest["spec"]["hostUsers"], true);
+        assert!(env_of(&manifest)["NIX_CONFIG"].contains("sandbox-fallback = true"));
     }
 }

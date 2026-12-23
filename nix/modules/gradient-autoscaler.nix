@@ -89,6 +89,16 @@ let
         description = "Memory request and limit of each pod, in Kubernetes quantity notation.";
       };
 
+      ephemeralStorage = mkOption {
+        type = types.str;
+        default = "50Gi";
+        example = "200Gi";
+        description = ''
+          Disk capacity for each pod (Kubernetes quantity notation). Nodes need this much free ephemeral storage to run a pod.
+          Kubernetes can evict pods that use more than this.
+        '';
+      };
+
       extendedResourceRequests = mkOption {
         type = types.attrsOf types.str;
         default = { };
@@ -120,8 +130,30 @@ let
         type = types.bool;
         default = false;
         description = ''
-          Whether the worker container runs privileged.
-          It gives builds the Nix sandbox and {file}`/dev/kvm` at the cost of host isolation.
+          Whether worker containers run privileged. Builds can use Nix sandbox and {file}`/dev/kvm`.
+          Escaped builds can control the node. Run privileged pools on dedicated nodes only.
+        '';
+      };
+
+      sandboxFallback = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether Nix can build without a sandbox when a pod can't create one.
+          Such builds share the worker, network and filesystem and can read every mounted file that all users can read.
+          Pods that can't create a sandbox fail the build when this option is off.
+          Most clusters allow sandboxes only for privileged pods.
+        '';
+      };
+
+      hostUsers = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether the pod can run without user namespaces in Kubernetes.
+          Root in the pod is an unprivileged user on the node when this option is off.
+          User namespaces need Kubernetes 1.33, containerd 2.0 and Linux 6.3 or later.
+          Pods don't start on nodes with older container runtimes.
         '';
       };
 
@@ -152,7 +184,10 @@ let
             };
           };
         };
-        description = "Additional worker Pod settings for trusted operators. Use Secret references, not secret values.";
+        description = ''
+          Additional settings of the worker pods. Use Secret references, not secret values.
+          A build without the Nix sandbox can read mounted files, so mount Secrets with `defaultMode = 256` (octal 0400).
+        '';
       };
     };
   };
