@@ -1,7 +1,7 @@
-use crate::config::Connection;
+use crate::events::register_worker_for_launch;
 use crate::github::oidc::Claims;
-use crate::gradient::{GradientClient, worker_server_url};
-use crate::state::State;
+use crate::gradient::worker_server_url;
+use crate::service::ConnectionService;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,42 +32,42 @@ pub enum SwapError {
 }
 
 pub async fn swap(
-    state: &State,
-    conn: &Connection,
-    repository: &str,
-    gradient: &GradientClient,
+    svc: &ConnectionService,
     claims: &Claims,
     launch_id: Uuid,
 ) -> Result<SwapResponse, SwapError> {
-    if !claims.repository.eq_ignore_ascii_case(repository) {
+    let github = svc.launcher.github().ok_or(SwapError::UnknownLaunch)?;
+    if !claims
+        .repository
+        .eq_ignore_ascii_case(&github.config.repository)
+    {
         return Err(SwapError::WrongRepository(claims.repository.clone()));
     }
 
     let run_id = claims.run_id.to_string();
-    let launch = state
-        .launch(&conn.name, launch_id)
+    let launch = svc
+        .state
+        .launch(&svc.conn.name, launch_id)
         .await?
         .filter(|launch| launch.external_id == run_id && launch.state.is_open())
         .ok_or(SwapError::UnknownLaunch)?;
-
-    let worker_id = Uuid::new_v4();
-    if !state.mark_swapped(launch.id, worker_id).await? {
+    let server_url = worker_server_url(&svc.conn.gradient_url)?;
+    if !svc.state.mark_swapped(launch.id).await? {
         return Err(SwapError::AlreadySwapped);
     }
 
     let display_name = format!("gha-{}-{}", claims.run_id, claims.run_attempt);
-    let registered = gradient
-        .register_team_worker_with_capabilities(
-            &conn.team,
-            worker_id,
-            &display_name,
-            conn.worker_capabilities,
-        )
-        .await?;
+    let worker = match register_worker_for_launch(svc, launch.id, &display_name).await {
+        Ok(worker) => worker.ok_or(SwapError::UnknownLaunch)?,
+        Err(error) => {
+            svc.state.unmark_swapped(launch.id).await?;
+            return Err(error.into());
+        }
+    };
     Ok(SwapResponse {
-        server_url: worker_server_url(&conn.gradient_url)?,
-        team: registered.team,
-        worker_id,
-        token: registered.token,
+        server_url,
+        team: worker.team,
+        worker_id: worker.id,
+        token: worker.token,
     })
 }

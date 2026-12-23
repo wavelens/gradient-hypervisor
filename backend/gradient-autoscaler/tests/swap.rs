@@ -1,14 +1,14 @@
 mod common;
 
-use gradient_autoscaler::config::{Connection, LauncherConfig, WorkerCapabilities};
+use gradient_autoscaler::config::WorkerCapabilities;
 use gradient_autoscaler::github::oidc::{AUDIENCE, OidcVerifier, VerifyError};
-use gradient_autoscaler::github::swap::{SwapError, swap};
-use gradient_autoscaler::gradient::GradientClient;
-use gradient_autoscaler::state::{Launch, State};
+use gradient_autoscaler::github::swap::{SwapError, SwapResponse, swap};
+use gradient_autoscaler::service::ConnectionService;
+use gradient_autoscaler::state::{Launch, LaunchState};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde_json::{Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
-use url::Url;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -19,7 +19,8 @@ const JWKS: &str = include_str!("data/oidc-jwks.json");
 struct Fixture {
     issuer: MockServer,
     gradient: MockServer,
-    state: State,
+    svc: Arc<ConnectionService>,
+    worker: Uuid,
     launch: Launch,
 }
 
@@ -40,30 +41,16 @@ async fn fixture() -> Fixture {
         .await;
 
     let gradient = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/api/v1/teams/ops/workers"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "error": false,
-            "message": { "team": Uuid::nil(), "token": "worker-token" }
-        })))
-        .expect(1)
-        .mount(&gradient)
-        .await;
-
-    let state = State::memory().await.unwrap();
+    let svc = common::github_service(&gradient.uri()).await;
     let launch = Launch::new("ops", "4242", "ubuntu-latest");
-    state.insert_launch(&launch).await.unwrap();
+    svc.state.insert_launch(&launch).await.unwrap();
     Fixture {
         issuer,
         gradient,
-        state,
+        svc,
+        worker: Uuid::new_v4(),
         launch,
     }
-}
-
-fn github_connection(gradient_url: &str) -> Connection {
-    let launcher = LauncherConfig::GitHubActions(common::github_actions("acme/runners"));
-    common::connection("ops", gradient_url, launcher)
 }
 
 fn now() -> u64 {
@@ -97,87 +84,69 @@ impl Fixture {
         OidcVerifier::new(&self.issuer.uri())
     }
 
-    fn gradient(&self) -> GradientClient {
-        GradientClient::new(Url::parse(&self.gradient.uri()).unwrap(), "GRADkey".into())
+    async fn mount_registration(&self) {
+        let body = common::registered_worker(self.worker, Uuid::nil());
+        Mock::given(method("POST"))
+            .and(path("/api/v1/teams/ops/workers"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&self.gradient)
+            .await;
+    }
+
+    async fn requests(&self) -> Vec<wiremock::Request> {
+        self.gradient.received_requests().await.unwrap()
+    }
+
+    async fn stored(&self) -> Launch {
+        self.svc
+            .state
+            .launch("ops", self.launch.id)
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     fn valid_token(&self) -> String {
         signed(&claims(&self.issuer.uri(), "4242", now() + 300))
     }
 
-    async fn swap_as(&self, repository: &str, token: &str) -> Result<(), SwapError> {
-        let conn = github_connection(&self.gradient.uri());
+    async fn swap(&self, token: &str) -> Result<SwapResponse, SwapError> {
         let claims = self.verifier().verify(token, AUDIENCE).await.unwrap();
-        swap(
-            &self.state,
-            &conn,
-            repository,
-            &self.gradient(),
-            &claims,
-            self.launch.id,
-        )
-        .await
-        .map(|_| ())
+        swap(&self.svc, &claims, self.launch.id).await
     }
 }
 
 #[tokio::test]
 async fn valid_token_swaps_once() {
-    let fixture = fixture().await;
-    let mut conn = github_connection(&fixture.gradient.uri());
-    conn.worker_capabilities = WorkerCapabilities {
+    let mut fixture = fixture().await;
+    fixture.mount_registration().await;
+    Arc::get_mut(&mut fixture.svc)
+        .unwrap()
+        .conn
+        .worker_capabilities = WorkerCapabilities {
         eval: false,
         secrets: false,
         exec: true,
         ..Default::default()
     };
-    let claims = fixture
-        .verifier()
-        .verify(&fixture.valid_token(), AUDIENCE)
-        .await
-        .unwrap();
-    assert_eq!((claims.run_id, claims.run_attempt), (4242, 1));
 
-    let response = swap(
-        &fixture.state,
-        &conn,
-        "acme/runners",
-        &fixture.gradient(),
-        &claims,
-        fixture.launch.id,
-    )
-    .await
-    .unwrap();
+    let response = fixture.swap(&fixture.valid_token()).await.unwrap();
     assert_eq!(response.token, "worker-token");
+    assert_eq!(response.worker_id, fixture.worker);
     assert_eq!(response.team, Uuid::nil());
     assert!(response.server_url.ends_with("/proto") && response.server_url.starts_with("ws://"));
+    assert_eq!(fixture.stored().await.worker_id, Some(fixture.worker));
 
-    let stored = fixture
-        .state
-        .launch("ops", fixture.launch.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.worker_id, Some(response.worker_id));
-
-    let registration = &fixture.gradient.received_requests().await.unwrap()[0];
-    let body: Value = serde_json::from_slice(&registration.body).unwrap();
-    assert_eq!(body["worker_id"], response.worker_id.to_string());
+    let body: Value = serde_json::from_slice(&fixture.requests().await[0].body).unwrap();
     assert_eq!(body["display_name"], "gha-4242-1");
     assert_eq!(body["enable_build"], true);
     assert_eq!(body["enable_network"], true);
     assert_eq!(body["enable_eval"], false);
     assert_eq!(body["enable_secrets"], false);
     assert_eq!(body["enable_exec"], true);
-}
 
-#[tokio::test]
-async fn second_swap_refused() {
-    let fixture = fixture().await;
-    let token = fixture.valid_token();
-    fixture.swap_as("acme/runners", &token).await.unwrap();
-
-    let replay = fixture.swap_as("acme/runners", &token).await;
+    let replay = fixture.swap(&fixture.valid_token()).await;
     assert!(
         matches!(replay, Err(SwapError::AlreadySwapped)),
         "{replay:?}"
@@ -185,48 +154,91 @@ async fn second_swap_refused() {
 }
 
 #[tokio::test]
+async fn failed_registration_lets_the_run_ask_again() {
+    let fixture = fixture().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&fixture.gradient)
+        .await;
+    let failed = fixture.swap(&fixture.valid_token()).await;
+    assert!(matches!(failed, Err(SwapError::Failed(_))), "{failed:?}");
+
+    fixture.mount_registration().await;
+    fixture.swap(&fixture.valid_token()).await.unwrap();
+    assert_eq!(fixture.stored().await.worker_id, Some(fixture.worker));
+}
+
+#[tokio::test]
+async fn worker_registered_for_a_closed_launch_is_deleted() {
+    let fixture = fixture().await;
+    let body = common::registered_worker(fixture.worker, Uuid::nil());
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(300))
+                .set_body_json(body),
+        )
+        .mount(&fixture.gradient)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!(
+            "/api/v1/teams/ops/workers/{}",
+            fixture.worker
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "message": "deleted" })))
+        .expect(1)
+        .mount(&fixture.gradient)
+        .await;
+
+    let token = fixture.valid_token();
+    let close = async {
+        while fixture.requests().await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        fixture
+            .svc
+            .state
+            .close_launch(fixture.launch.id, LaunchState::Failed)
+            .await
+            .unwrap()
+    };
+    let (result, closed) = tokio::join!(fixture.swap(&token), close);
+    assert!(closed);
+    assert!(
+        matches!(result, Err(SwapError::UnknownLaunch)),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn wrong_repository_refused() {
     let fixture = fixture().await;
-    fixture.gradient.reset().await;
-    let result = fixture.swap_as("acme/other", &fixture.valid_token()).await;
+    let mut claims = claims(&fixture.issuer.uri(), "4242", now() + 300);
+    claims["repository"] = json!("acme/other");
+    let result = fixture.swap(&signed(&claims)).await;
     assert!(
         matches!(result, Err(SwapError::WrongRepository(_))),
         "{result:?}"
     );
-    assert!(
-        fixture
-            .gradient
-            .received_requests()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fixture.requests().await.is_empty());
 }
 
 #[tokio::test]
 async fn unknown_run_refused() {
     let fixture = fixture().await;
-    fixture.gradient.reset().await;
     let token = signed(&claims(&fixture.issuer.uri(), "9999", now() + 300));
-    let result = fixture.swap_as("acme/runners", &token).await;
+    let result = fixture.swap(&token).await;
     assert!(
         matches!(result, Err(SwapError::UnknownLaunch)),
         "{result:?}"
     );
-    assert!(
-        fixture
-            .gradient
-            .received_requests()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(fixture.requests().await.is_empty());
 }
 
 #[tokio::test]
 async fn expired_token_refused() {
     let fixture = fixture().await;
-    fixture.gradient.reset().await;
     let token = signed(&claims(&fixture.issuer.uri(), "4242", now() - 3600));
     let result = fixture.verifier().verify(&token, AUDIENCE).await;
     assert!(matches!(result, Err(VerifyError::Invalid(_))), "{result:?}");
@@ -235,7 +247,6 @@ async fn expired_token_refused() {
 #[tokio::test]
 async fn hs256_token_refused() {
     let fixture = fixture().await;
-    fixture.gradient.reset().await;
     let mut header = Header::new(Algorithm::HS256);
     header.kid = Some("test-key".into());
     let claims = claims(&fixture.issuer.uri(), "4242", now() + 300);
@@ -247,7 +258,6 @@ async fn hs256_token_refused() {
 #[tokio::test]
 async fn wrong_audience_refused() {
     let fixture = fixture().await;
-    fixture.gradient.reset().await;
     let result = fixture
         .verifier()
         .verify(&fixture.valid_token(), "someone-else")

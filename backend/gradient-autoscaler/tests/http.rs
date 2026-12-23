@@ -158,24 +158,14 @@ async fn run_completed_deletes_recorded_worker_only() {
     let finished = fixture.insert(11).await;
     let still_running = fixture.insert(12).await;
     let finished_worker = Uuid::new_v4();
-    fixture
-        .svc
-        .state
-        .mark_swapped(finished.id, finished_worker)
-        .await
-        .unwrap();
+    common::swap_with_worker(&fixture.svc, &finished, finished_worker).await;
     fixture
         .svc
         .state
         .advance_launch(finished.id, LaunchState::Connected)
         .await
         .unwrap();
-    fixture
-        .svc
-        .state
-        .mark_swapped(still_running.id, Uuid::new_v4())
-        .await
-        .unwrap();
+    common::swap_with_worker(&fixture.svc, &still_running, Uuid::new_v4()).await;
 
     Mock::given(method("DELETE"))
         .and(path(format!("/api/v1/teams/ops/workers/{finished_worker}")))

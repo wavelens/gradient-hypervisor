@@ -1,3 +1,4 @@
+use crate::gradient::RegisteredWorker;
 use crate::kinds::Profile;
 use crate::rest::status_of;
 use crate::service::ConnectionService;
@@ -36,6 +37,24 @@ pub async fn finish_launch(svc: &ConnectionService, launch: &Launch) -> anyhow::
     };
     svc.state.close_launch(launch.id, outcome).await?;
     Ok(())
+}
+
+pub async fn register_worker_for_launch(
+    svc: &ConnectionService,
+    launch_id: Uuid,
+    display_name: &str,
+) -> anyhow::Result<Option<RegisteredWorker>> {
+    let (gradient, team) = (&svc.gradient, &svc.conn.team);
+    let worker = gradient
+        .register_team_worker(team, display_name, svc.conn.worker_capabilities)
+        .await?;
+    let saved = svc.state.set_worker_if_open(launch_id, worker.id).await;
+    if matches!(saved, Ok(true)) {
+        return Ok(Some(worker));
+    }
+
+    gradient.delete_team_worker(team, worker.id).await?;
+    saved.map(|_| None)
 }
 
 pub async fn delete_worker(svc: &ConnectionService, launch: &Launch) -> anyhow::Result<()> {

@@ -8,15 +8,40 @@ use gradient_autoscaler::kubernetes::KubernetesLauncher;
 use gradient_autoscaler::kubernetes::client::KubernetesClient;
 use gradient_autoscaler::launcher::Launcher;
 use gradient_autoscaler::service::ConnectionService;
-use gradient_autoscaler::state::State;
-use serde_json::json;
+use gradient_autoscaler::state::{Launch, State};
+use serde_json::{Value, json};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::NamedTempFile;
 use url::Url;
+use uuid::Uuid;
 
 pub const PUBLIC_URL: &str = "https://scaler.example.com";
+
+pub fn registered_worker(worker: Uuid, team: Uuid) -> Value {
+    json!({
+        "error": false,
+        "message": {
+            "id": worker,
+            "name": "worker",
+            "url": "wss://gradient.example.com/proto",
+            "peer_id": team,
+            "token": "worker-token",
+            "nixos_configuration": "{ }",
+        },
+    })
+}
+
+pub async fn swap_with_worker(svc: &ConnectionService, launch: &Launch, worker: Uuid) {
+    assert!(svc.state.mark_swapped(launch.id).await.unwrap());
+    assert!(
+        svc.state
+            .set_worker_if_open(launch.id, worker)
+            .await
+            .unwrap()
+    );
+}
 
 pub fn github_actions(repository: &str) -> GitHubActions {
     GitHubActions {
