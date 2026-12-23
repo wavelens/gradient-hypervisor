@@ -234,11 +234,8 @@ async fn catch_up_closes_launch_missed_by_webhook() {
     }
     let worker = Uuid::new_v4();
     let offline_worker = Uuid::new_v4();
-    svc.state.mark_swapped(finished.id, worker).await.unwrap();
-    svc.state
-        .mark_swapped(swapped_but_offline.id, offline_worker)
-        .await
-        .unwrap();
+    common::swap_with_worker(&svc, &finished, worker).await;
+    common::swap_with_worker(&svc, &swapped_but_offline, offline_worker).await;
     let team_workers = json!([
         { "worker_id": worker, "display_name": "gha-32-1", "connected": true, "live": {
             "architectures": ["x86_64-linux"], "system_features": ["kvm"],

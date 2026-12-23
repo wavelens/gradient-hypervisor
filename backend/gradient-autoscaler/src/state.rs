@@ -125,6 +125,12 @@ impl Launch {
     }
 }
 
+fn open_states() -> String {
+    OPEN_STATES
+        .map(|state| format!("'{}'", state.as_str()))
+        .join(", ")
+}
+
 fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
@@ -197,16 +203,14 @@ impl State {
     }
 
     pub async fn open_launches(&self, connection: &str) -> anyhow::Result<Vec<Launch>> {
-        let rows = sqlx::query(
-            "SELECT * FROM launch WHERE connection = ? AND state IN (?, ?, ?, ?) ORDER BY dispatched_at",
-        )
-        .bind(connection)
-        .bind(OPEN_STATES[0].as_str())
-        .bind(OPEN_STATES[1].as_str())
-        .bind(OPEN_STATES[2].as_str())
-        .bind(OPEN_STATES[3].as_str())
-        .fetch_all(&self.0)
-        .await?;
+        let sql = format!(
+            "SELECT * FROM launch WHERE connection = ? AND state IN ({}) ORDER BY dispatched_at",
+            open_states()
+        );
+        let rows = sqlx::query(&sql)
+            .bind(connection)
+            .fetch_all(&self.0)
+            .await?;
         rows.iter().map(Launch::from_row).collect()
     }
 
@@ -249,20 +253,37 @@ impl State {
         Ok(query.execute(&self.0).await?.rows_affected() == 1)
     }
 
-    pub async fn mark_swapped(&self, id: Uuid, worker_id: Uuid) -> anyhow::Result<bool> {
-        let result = sqlx::query(
-            "UPDATE launch SET swapped = 1, worker_id = ?, updated_at = ?
-             WHERE id = ? AND swapped = 0 AND state IN (?, ?, ?, ?)",
-        )
-        .bind(worker_id.to_string())
-        .bind(now())
-        .bind(id.to_string())
-        .bind(OPEN_STATES[0].as_str())
-        .bind(OPEN_STATES[1].as_str())
-        .bind(OPEN_STATES[2].as_str())
-        .bind(OPEN_STATES[3].as_str())
-        .execute(&self.0)
-        .await?;
+    pub async fn mark_swapped(&self, id: Uuid) -> anyhow::Result<bool> {
+        self.update_open_launch(id, "swapped = 1", "swapped = 0")
+            .await
+    }
+
+    pub async fn unmark_swapped(&self, id: Uuid) -> anyhow::Result<bool> {
+        self.update_open_launch(id, "swapped = 0", "worker_id IS NULL")
+            .await
+    }
+
+    pub async fn set_worker_if_open(&self, id: Uuid, worker_id: Uuid) -> anyhow::Result<bool> {
+        let change = format!("worker_id = '{worker_id}'");
+        self.update_open_launch(id, &change, "worker_id IS NULL")
+            .await
+    }
+
+    async fn update_open_launch(
+        &self,
+        id: Uuid,
+        change: &str,
+        condition: &str,
+    ) -> anyhow::Result<bool> {
+        let sql = format!(
+            "UPDATE launch SET {change}, updated_at = ? WHERE id = ? AND {condition} AND state IN ({})",
+            open_states()
+        );
+        let result = sqlx::query(&sql)
+            .bind(now())
+            .bind(id.to_string())
+            .execute(&self.0)
+            .await?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -360,8 +381,14 @@ mod tests {
         state.insert_launch(&launch).await.unwrap();
         let first_worker = Uuid::new_v4();
 
-        assert!(state.mark_swapped(launch.id, first_worker).await.unwrap());
-        assert!(!state.mark_swapped(launch.id, Uuid::new_v4()).await.unwrap());
+        assert!(state.mark_swapped(launch.id).await.unwrap());
+        assert!(!state.mark_swapped(launch.id).await.unwrap());
+        assert!(state.unmark_swapped(launch.id).await.unwrap());
+        assert!(state.mark_swapped(launch.id).await.unwrap());
+        let set = |worker| state.set_worker_if_open(launch.id, worker);
+        assert!(set(first_worker).await.unwrap());
+        assert!(!set(Uuid::new_v4()).await.unwrap());
+        assert!(!state.unmark_swapped(launch.id).await.unwrap());
 
         let stored = state.launch("a", launch.id).await.unwrap().unwrap();
         assert_eq!(stored.worker_id, Some(first_worker));
@@ -376,18 +403,15 @@ mod tests {
         state.insert_launch(&swapped).await.unwrap();
         state.insert_launch(&cancelled).await.unwrap();
 
-        assert!(
-            state
-                .mark_swapped(swapped.id, Uuid::new_v4())
-                .await
-                .unwrap()
-        );
+        assert!(state.mark_swapped(swapped.id).await.unwrap());
         assert!(!state.claim_cancel(swapped.id).await.unwrap());
 
         assert!(state.claim_cancel(cancelled.id).await.unwrap());
+        assert!(!state.mark_swapped(cancelled.id).await.unwrap());
+        let worker = Uuid::new_v4();
         assert!(
             !state
-                .mark_swapped(cancelled.id, Uuid::new_v4())
+                .set_worker_if_open(cancelled.id, worker)
                 .await
                 .unwrap()
         );

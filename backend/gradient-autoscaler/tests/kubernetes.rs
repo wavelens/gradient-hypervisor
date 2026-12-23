@@ -129,7 +129,9 @@ async fn scale_starts_a_pod_whose_secret_holds_the_registered_token() {
     )
     .await;
     let team = Uuid::from_u128(5);
-    let registered = envelope(json!({ "team": team, "token": "worker-token" }));
+    let worker = Uuid::new_v4();
+    let registered =
+        ResponseTemplate::new(200).set_body_json(common::registered_worker(worker, team));
     mount(
         &server,
         "POST",
@@ -165,8 +167,7 @@ async fn scale_starts_a_pod_whose_secret_holds_the_registered_token() {
     assert!(!launch.swapped);
 
     let registration = json_of(&received(&server, "POST", "/api/v1/teams/ops/workers").await[0]);
-    let worker_id = registration["worker_id"].as_str().unwrap();
-    assert_eq!(launch.worker_id.unwrap().to_string(), worker_id);
+    assert_eq!(launch.worker_id, Some(worker));
     assert_eq!(registration["enable_build"], true);
     assert_eq!(registration["enable_network"], true);
     assert_eq!(registration["enable_eval"], false);
@@ -182,7 +183,7 @@ async fn scale_starts_a_pod_whose_secret_holds_the_registered_token() {
     let env = manifest["spec"]["containers"][0]["env"].as_array().unwrap();
     assert!(
         env.iter()
-            .any(|var| var["name"] == "GRADIENT_WORKER_ID" && var["value"] == worker_id)
+            .any(|var| var["name"] == "GRADIENT_WORKER_ID" && var["value"] == worker.to_string())
     );
     assert!(!manifest.to_string().contains("worker-token"));
     for (role, enabled) in [
@@ -230,7 +231,9 @@ async fn rejected_pod_unregisters_its_worker_and_records_no_launch() {
         json!([{ "architecture": "aarch64-linux", "required_features": [], "build_count": 1 }]),
     )
     .await;
-    let registered = envelope(json!({ "team": Uuid::nil(), "token": "worker-token" }));
+    let worker = Uuid::new_v4();
+    let registered =
+        ResponseTemplate::new(200).set_body_json(common::registered_worker(worker, Uuid::nil()));
     mount(
         &server,
         "POST",
@@ -249,9 +252,7 @@ async fn rejected_pod_unregisters_its_worker_and_records_no_launch() {
     )
     .await;
     Mock::given(method("DELETE"))
-        .and(wiremock::matchers::path_regex(
-            "^/api/v1/teams/ops/workers/.+",
-        ))
+        .and(path(format!("/api/v1/teams/ops/workers/{worker}")))
         .respond_with(envelope(json!("deleted")))
         .expect(1)
         .mount(&server)

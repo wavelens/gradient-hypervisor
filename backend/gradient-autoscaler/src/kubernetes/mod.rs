@@ -2,7 +2,7 @@ pub mod client;
 pub mod pod;
 
 use crate::config::{Kubernetes, Pool};
-use crate::events::{finish_launch, learn_profile};
+use crate::events::{finish_launch, learn_profile, register_worker_for_launch};
 use crate::gradient::worker_server_url;
 use crate::kinds::{Kind, Profile};
 use crate::launcher::Progress;
@@ -108,7 +108,6 @@ impl KubernetesLauncher {
         let launch_id = Uuid::new_v4();
         let launch = Launch {
             id: launch_id,
-            worker_id: Some(Uuid::new_v4()),
             ..Launch::new(&svc.conn.name, &pod_name(launch_id), &kind.label)
         };
         svc.state.insert_launch(&launch).await?;
@@ -130,21 +129,14 @@ impl KubernetesLauncher {
         launch: &Launch,
         pool: &Pool,
     ) -> anyhow::Result<()> {
-        let worker_id = launch.worker_id.unwrap_or_default();
         let display_name = format!(
             "k8s-{}-{}",
             launch.label,
             &launch.id.simple().to_string()[..8]
         );
-        let registered = svc
-            .gradient
-            .register_team_worker_with_capabilities(
-                &svc.conn.team,
-                worker_id,
-                &display_name,
-                svc.conn.worker_capabilities,
-            )
-            .await?;
+        let worker = register_worker_for_launch(svc, launch.id, &display_name)
+            .await?
+            .context("the launch closed during worker registration")?;
         let server_url = worker_server_url(&svc.conn.gradient_url)?;
         let manifest = WorkerPod {
             capabilities: svc.conn.worker_capabilities,
@@ -154,7 +146,7 @@ impl KubernetesLauncher {
             pool,
             cluster: &self.config,
             server_url: &server_url,
-            worker_id,
+            worker_id: worker.id,
             idle_timeout: svc.conn.idle_timeout,
             max_lifetime: svc.conn.max_lifetime,
             nix_config: nix_config(
@@ -164,7 +156,7 @@ impl KubernetesLauncher {
         }
         .manifest();
         let pod = self.client.create_pod(&manifest).await?;
-        let secret = peers_secret(&pod, registered.team, &registered.token);
+        let secret = peers_secret(&pod, worker.team, &worker.token);
         self.client.create_secret(&secret).await
     }
 

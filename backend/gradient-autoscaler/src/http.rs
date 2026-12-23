@@ -144,11 +144,6 @@ async fn token_swap(
         Ok(svc) => svc,
         Err(status) => return status.into_response(),
     };
-    let repository = svc
-        .launcher
-        .github()
-        .map(|github| github.config.repository.as_str())
-        .unwrap_or_default();
     let claims = match app.oidc.verify(&request.token, AUDIENCE).await {
         Ok(claims) => claims,
         Err(error @ VerifyError::Invalid(_)) => {
@@ -159,16 +154,7 @@ async fn token_swap(
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };
-    match swap(
-        &svc.state,
-        &svc.conn,
-        repository,
-        &svc.gradient,
-        &claims,
-        request.launch_id,
-    )
-    .await
-    {
+    match swap(&svc, &claims, request.launch_id).await {
         Ok(response) => {
             let learner = svc.clone();
             tokio::spawn(async move { learn_profile(&learner, request.launch_id).await });
