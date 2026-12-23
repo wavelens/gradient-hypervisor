@@ -1,3 +1,4 @@
+use crate::gradient::TeamWebhook;
 use crate::service::ConnectionService;
 use crate::state::SecretKind;
 
@@ -29,36 +30,59 @@ pub fn report(svc: &ConnectionService, step: &str, needs: &str, result: anyhow::
     }
 }
 
+pub fn webhook_matches_expected(active: bool, events: &[String], expected: &[&str]) -> bool {
+    active
+        && events.len() == expected.len()
+        && expected.iter().all(|e| events.iter().any(|x| x == e))
+}
+
 async fn gradient_hook(svc: &ConnectionService) -> anyhow::Result<()> {
     let (team, url) = (&svc.conn.team, svc.endpoint("gradient"));
+    let name = format!("{HOOK_NAME}-{}", svc.conn.name);
     let hooks = svc.gradient.team_webhooks(team).await?;
-    let secret = match hooks.iter().find(|hook| hook.url == url) {
-        None => Some(
-            svc.gradient
-                .create_team_webhook(team, HOOK_NAME, &url, &GRADIENT_EVENTS)
-                .await?,
-        ),
-        Some(hook)
-            if svc
-                .state
-                .secret(&svc.conn.name, SecretKind::GradientHook)
-                .await?
-                .is_none() =>
-        {
-            Some(
-                svc.gradient
-                    .rotate_team_webhook_secret(team, hook.id)
-                    .await?,
-            )
-        }
-        Some(_) => None,
-    };
-    if let Some(secret) = secret {
-        svc.state
-            .put_secret(&svc.conn.name, SecretKind::GradientHook, &secret)
+    let Some(hook) = find_connection_webhook(&hooks, &url, &name) else {
+        let created = svc
+            .gradient
+            .create_team_webhook(team, &name, &url, &GRADIENT_EVENTS)
             .await?;
-        tracing::info!(connection = %svc.conn.name, "Gradient team webhook ready");
+        return store_gradient_secret(svc, &created).await;
+    };
+
+    let stored = svc
+        .state
+        .secret(&svc.conn.name, SecretKind::GradientHook)
+        .await?;
+    if stored.is_none() || hook.url != url {
+        let rotated = svc
+            .gradient
+            .rotate_team_webhook_secret(team, hook.id)
+            .await?;
+        store_gradient_secret(svc, &rotated).await?;
     }
 
+    if hook.url != url || !webhook_matches_expected(hook.active, &hook.events, &GRADIENT_EVENTS) {
+        svc.gradient
+            .update_team_webhook(team, hook.id, &url, &GRADIENT_EVENTS)
+            .await?;
+        tracing::info!(connection = %svc.conn.name, "Gradient team webhook repaired");
+    }
+
+    Ok(())
+}
+
+fn find_connection_webhook<'a>(
+    hooks: &'a [TeamWebhook],
+    url: &str,
+    name: &str,
+) -> Option<&'a TeamWebhook> {
+    let with_url = hooks.iter().find(|hook| hook.url == url);
+    with_url.or_else(|| hooks.iter().find(|hook| hook.name == name))
+}
+
+async fn store_gradient_secret(svc: &ConnectionService, secret: &str) -> anyhow::Result<()> {
+    svc.state
+        .put_secret(&svc.conn.name, SecretKind::GradientHook, secret)
+        .await?;
+    tracing::info!(connection = %svc.conn.name, "Gradient team webhook ready");
     Ok(())
 }

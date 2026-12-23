@@ -1,10 +1,10 @@
-use crate::github::client::RepositoryInfo;
+use crate::github::client::{Hook, RepositoryInfo};
 use crate::github::kinds::{larger_kind, self_hosted_kind, standard_kinds};
 use crate::github::workflow::{WORKFLOW_PATH, WorkflowAction, decide, render};
 use crate::github::{GitHubLauncher, PUBLIC_REPOSITORY_REFUSED};
 use crate::kinds::Kind;
 use crate::service::ConnectionService;
-use crate::setup::report;
+use crate::setup::{report, webhook_matches_expected};
 use crate::state::SecretKind;
 use rand::Rng;
 
@@ -48,25 +48,30 @@ async fn github_hook(svc: &ConnectionService, github: &GitHubLauncher) -> anyhow
         .state
         .secret(&svc.conn.name, SecretKind::GitHubHook)
         .await?;
-    let secret = match (existing, stored) {
-        (Some(_), Some(_)) => return Ok(()),
-        (Some(hook), None) => {
-            let secret = new_secret();
+    let is_expected = |hook: &Hook| {
+        hook.config.content_type.as_deref() == Some("json")
+            && webhook_matches_expected(hook.active, &hook.events, &GITHUB_EVENTS)
+    };
+    if stored.is_some() && existing.is_some_and(is_expected) {
+        return Ok(());
+    }
+
+    let secret = stored.unwrap_or_else(new_secret);
+    match existing {
+        Some(hook) => {
             github
                 .client
                 .update_hook(hook.id, &url, &secret, &GITHUB_EVENTS)
-                .await?;
-            secret
+                .await?
         }
-        (None, stored) => {
-            let secret = stored.unwrap_or_else(new_secret);
+        None => {
             github
                 .client
                 .create_hook(&url, &secret, &GITHUB_EVENTS)
-                .await?;
-            secret
+                .await?
         }
-    };
+    }
+
     svc.state
         .put_secret(&svc.conn.name, SecretKind::GitHubHook, &secret)
         .await?;
