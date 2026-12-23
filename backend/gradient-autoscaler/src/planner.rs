@@ -7,7 +7,6 @@ use std::collections::{HashMap, HashSet};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-const FAILURE_WINDOW: Duration = Duration::minutes(30);
 const FAILURES_BEFORE_BACKOFF: u32 = 2;
 const BACKOFF: Duration = Duration::minutes(10);
 
@@ -109,13 +108,15 @@ pub async fn backed_off_labels(
     let now = OffsetDateTime::now_utc();
     let mut labels = HashSet::new();
     for kind in kinds {
-        let recent = state
-            .failures_since(connection, &kind.label, now - FAILURE_WINDOW)
+        let failed = state
+            .all_recent_launches_failed_after(
+                connection,
+                &kind.label,
+                FAILURES_BEFORE_BACKOFF,
+                now - BACKOFF,
+            )
             .await?;
-        let latest = state
-            .failures_since(connection, &kind.label, now - BACKOFF)
-            .await?;
-        if recent >= FAILURES_BEFORE_BACKOFF && latest > 0 {
+        if failed {
             labels.insert(kind.label.clone());
         }
     }

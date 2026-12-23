@@ -1,5 +1,5 @@
 use crate::events::{
-    delete_worker, finish_launch, finish_launch_cancellation, record_connected_workers,
+    MAX_MACHINE_WAIT, finish_launch, finish_launch_cancellation, record_connected_workers,
 };
 use crate::launcher::Progress;
 use crate::scaler::scale;
@@ -13,7 +13,6 @@ use tokio::time::{MissedTickBehavior, sleep, timeout};
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const WORKER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
-const MAX_MACHINE_WAIT: time::Duration = time::Duration::minutes(30);
 
 pub async fn run_team_connections(team: Vec<Arc<ConnectionService>>, interval: Duration) {
     let Some(wake) = team.first().map(|svc| svc.wake.clone()) else {
@@ -78,7 +77,7 @@ async fn check_workers(svc: &ConnectionService) {
 
 async fn reconcile(svc: &ConnectionService) -> anyhow::Result<()> {
     for launch in svc.state.cancelling_launches(&svc.conn.name).await? {
-        if let Err(error) = finish_launch_cancellation(svc, &launch).await {
+        if let Err(error) = finish_launch_cancellation(svc, launch.id).await {
             tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, "cancelling launch: {error:#}");
         }
     }
@@ -98,13 +97,13 @@ async fn reconcile(svc: &ConnectionService) -> anyhow::Result<()> {
             Progress::Ended => finish_launch(svc, &launch).await,
             Progress::Running => advance(LaunchState::Running).await,
             Progress::Waiting if waited > MAX_MACHINE_WAIT => {
-                tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, label = %launch.label, "The worker got no machine in 30 minutes.");
-                let stopped = async {
-                    svc.launcher.cancel(&launch).await?;
-                    delete_worker(svc, &launch).await?;
-                    svc.state.close_launch(launch.id, LaunchState::Failed).await
-                };
-                stopped.await.map(|_| ())
+                match svc.state.claim_cancel(launch.id).await {
+                    Ok(true) => {
+                        tracing::warn!(connection = %svc.conn.name, external_id = %launch.external_id, label = %launch.label, "The worker got no machine in 30 minutes.");
+                        finish_launch_cancellation(svc, launch.id).await
+                    }
+                    claimed => claimed.map(|_| ()),
+                }
             }
             Progress::Waiting => advance(LaunchState::Queued).await,
         };

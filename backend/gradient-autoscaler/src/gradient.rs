@@ -33,6 +33,8 @@ pub struct UnmetRequirement {
 pub struct TeamWorker {
     pub worker_id: String,
     #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
     pub live: Option<WorkerLive>,
 }
 

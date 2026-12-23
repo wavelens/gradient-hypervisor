@@ -262,10 +262,9 @@ impl State {
             .await
     }
 
-    pub async fn finish_cancel(&self, id: Uuid) -> anyhow::Result<bool> {
+    pub async fn finish_cancel(&self, id: Uuid, outcome: LaunchState) -> anyhow::Result<bool> {
         let cancelling = [LaunchState::Cancelling];
-        self.move_launch(id, LaunchState::Cancelled, &cancelling, "")
-            .await
+        self.move_launch(id, outcome, &cancelling, "").await
     }
 
     async fn move_launch(
@@ -389,22 +388,32 @@ impl State {
         Ok(())
     }
 
-    pub async fn failures_since(
+    pub async fn all_recent_launches_failed_after(
         &self,
         connection: &str,
         label: &str,
-        since: OffsetDateTime,
-    ) -> anyhow::Result<u32> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM launch WHERE connection = ? AND label = ? AND state = ? AND updated_at >= ?",
+        count: u32,
+        after: OffsetDateTime,
+    ) -> anyhow::Result<bool> {
+        let rows = sqlx::query(
+            "SELECT state, updated_at FROM launch WHERE connection = ? AND label = ? AND state IN (?, ?)
+             ORDER BY updated_at DESC, rowid DESC LIMIT ?",
         )
         .bind(connection)
         .bind(label)
+        .bind(LaunchState::Completed.as_str())
         .bind(LaunchState::Failed.as_str())
-        .bind(since.unix_timestamp())
-        .fetch_one(&self.0)
+        .bind(count)
+        .fetch_all(&self.0)
         .await?;
-        Ok(u32::try_from(count)?)
+        let mut failures = 0;
+        let mut newest = 0;
+        for row in &rows {
+            failures += u32::from(row.try_get::<&str, _>("state")? == LaunchState::Failed.as_str());
+            newest = newest.max(row.try_get("updated_at")?);
+        }
+
+        Ok(failures == count && newest >= after.unix_timestamp())
     }
 }
 
@@ -533,21 +542,6 @@ mod tests {
         );
 
         assert!(state.open_launches("a").await.unwrap().is_empty());
-        let hour_ago = OffsetDateTime::now_utc() - Duration::hours(1);
-        assert_eq!(
-            state
-                .failures_since("a", "ubuntu-latest", hour_ago)
-                .await
-                .unwrap(),
-            1
-        );
-        assert_eq!(
-            state
-                .failures_since("a", "ubuntu-24.04-arm", hour_ago)
-                .await
-                .unwrap(),
-            0
-        );
     }
 
     #[tokio::test]
@@ -623,5 +617,36 @@ mod tests {
         assert!(state.launch("a", stored[0]).await.unwrap().is_none());
         assert!(state.launch("a", stored[1]).await.unwrap().is_some());
         assert!(state.launch("a", stored[2]).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn two_failures_in_a_row_pause_the_label() {
+        let state = State::memory().await.unwrap();
+        for (outcome, minutes_ago, is_paused) in [
+            (LaunchState::Failed, 60, false),
+            (LaunchState::Completed, 50, false),
+            (LaunchState::Failed, 40, false),
+            (LaunchState::Cancelled, 20, false),
+            (LaunchState::Failed, 1, true),
+        ] {
+            let launch = Launch::new("a", &minutes_ago.to_string(), "ubuntu-latest");
+            state.insert_launch(&launch).await.unwrap();
+            let from = [LaunchState::Dispatched];
+            state
+                .move_launch(launch.id, outcome, &from, "")
+                .await
+                .unwrap();
+            sqlx::query("UPDATE launch SET updated_at = ? WHERE id = ?")
+                .bind(now() - minutes_ago * 60)
+                .bind(launch.id.to_string())
+                .execute(&state.0)
+                .await
+                .unwrap();
+            let kinds = crate::github::kinds::standard_kinds();
+            let paused = crate::planner::backed_off_labels(&state, "a", &kinds)
+                .await
+                .unwrap();
+            assert_eq!(paused.contains("ubuntu-latest"), is_paused, "{minutes_ago}");
+        }
     }
 }

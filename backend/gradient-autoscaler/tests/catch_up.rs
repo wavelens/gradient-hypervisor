@@ -476,3 +476,45 @@ async fn failed_runner_listings_keep_the_known_runners() {
     assert!(!known.contains(&"rack-2".to_owned()), "{known:?}");
     assert_eq!(labels_after_setup(&svc).await, known);
 }
+
+#[tokio::test]
+async fn setup_deletes_workers_left_over_from_ended_launches() {
+    let server = MockServer::start().await;
+    let svc = service(&server).await;
+    let ended = Launch::new("ops", "51", "ubuntu-latest");
+    let open = Launch::new("ops", "52", "ubuntu-latest");
+    for launch in [&ended, &open] {
+        svc.state.insert_launch(launch).await.unwrap();
+    }
+    svc.state
+        .close_launch(ended.id, LaunchState::Failed)
+        .await
+        .unwrap();
+    let mut workers = Vec::new();
+    for (display_name, deletions) in [
+        (format!("gha-51-{}", ended.id), 1),
+        (format!("gha-52-{}", open.id), 0),
+        (format!("rack-{}", Uuid::new_v4()), 0),
+        (
+            "ä-worker-of-an-admin-with-a-long-name-0123456789".to_owned(),
+            0,
+        ),
+    ] {
+        let id = Uuid::new_v4();
+        workers.push(json!({ "worker_id": id, "display_name": display_name, "live": null }));
+        let worker = format!("/api/v1/teams/ops/workers/{id}");
+        let deleted = envelope(json!("deleted"));
+        mount(&server, "DELETE", &worker, deleted, Some(deletions)).await;
+    }
+    let team_workers = envelope(json!(workers));
+    mount(
+        &server,
+        "GET",
+        "/api/v1/teams/ops/workers",
+        team_workers,
+        None,
+    )
+    .await;
+
+    setup(&svc).await;
+}

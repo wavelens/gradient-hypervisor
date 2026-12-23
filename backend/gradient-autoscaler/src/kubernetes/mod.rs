@@ -106,12 +106,8 @@ impl KubernetesLauncher {
         launch: &Launch,
         pool: &Pool,
     ) -> anyhow::Result<()> {
-        let display_name = format!(
-            "k8s-{}-{}",
-            launch.label,
-            &launch.id.simple().to_string()[..8]
-        );
-        let worker = register_worker_for_launch(svc, launch.id, &display_name)
+        let source = format!("k8s-{}", launch.label);
+        let worker = register_worker_for_launch(svc, launch.id, &source)
             .await?
             .context("the launch closed during worker registration")?;
         let server_url = worker_server_url(&svc.conn.gradient_url)?;

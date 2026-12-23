@@ -28,7 +28,6 @@ struct KeyCache {
 pub struct Claims {
     pub repository: String,
     pub run_id: u64,
-    pub run_attempt: u32,
     pub workflow_ref: String,
     pub workflow_sha: String,
 }
@@ -45,7 +44,6 @@ pub enum VerifyError {
 struct RawClaims {
     repository: String,
     run_id: String,
-    run_attempt: String,
     workflow_ref: String,
     workflow_sha: String,
 }
@@ -92,7 +90,6 @@ impl OidcVerifier {
         Ok(Claims {
             repository: raw.repository,
             run_id: raw.run_id.parse().map_err(|e| invalid(&e))?,
-            run_attempt: raw.run_attempt.parse().map_err(|e| invalid(&e))?,
             workflow_ref: raw.workflow_ref,
             workflow_sha: raw.workflow_sha,
         })

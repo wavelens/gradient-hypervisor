@@ -72,7 +72,6 @@ fn claims(issuer: &str, run_id: &str, exp: u64) -> Value {
         "iat": now(),
         "repository": "acme/runners",
         "run_id": run_id,
-        "run_attempt": "1",
         "workflow_ref": WORKFLOW_REF,
         "workflow_sha": COMMIT,
     })
@@ -158,7 +157,8 @@ async fn valid_token_swaps_once() {
     assert_eq!(fixture.stored().await.worker_id, Some(fixture.worker));
 
     let body: Value = serde_json::from_slice(&fixture.registrations().await[0].body).unwrap();
-    assert_eq!(body["display_name"], "gha-4242-1");
+    let name = body["display_name"].as_str().unwrap();
+    assert!(name.starts_with("gha-4242-") && Uuid::parse_str(&name[9..]).is_ok());
     assert_eq!(body["enable_build"], true);
     assert_eq!(body["enable_network"], true);
     assert_eq!(body["enable_eval"], false);

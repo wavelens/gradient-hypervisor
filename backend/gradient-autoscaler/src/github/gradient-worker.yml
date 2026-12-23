@@ -63,12 +63,12 @@ jobs:
           MAX_LIFETIME: ${{ inputs.max_lifetime }}
         run: |
           set -euo pipefail
-          oidc=$(curl -sS --fail-with-body --retry 5 \
+          oidc=$(curl -sS --fail --retry 5 \
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=gradient-autoscaler" | jq -r .value)
           echo "::add-mask::$oidc"
           swap=$(jq -n --arg token "$oidc" --arg launch_id "$LAUNCH_ID" '{token: $token, launch_id: $launch_id}' \
-            | curl -sS --fail-with-body --retry 5 -X POST -H 'Content-Type: application/json' --data-binary @- \
+            | curl -sS --fail --retry 5 -X POST -H 'Content-Type: application/json' --data-binary @- \
               "$AUTOSCALER_URL/c/$CONNECTION/swap")
           token=$(jq -r .token <<<"$swap")
           echo "::add-mask::$token"
