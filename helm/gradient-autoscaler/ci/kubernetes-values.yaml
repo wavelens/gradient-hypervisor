@@ -33,6 +33,7 @@ connections:
               - name: credentials
                 secret:
                   secretName: worker-credentials
+                  defaultMode: 256
                   items:
                     - key: token
                       path: token
@@ -51,6 +52,8 @@ connections:
                     fieldPath: spec.nodeName
         arm:
           system: aarch64-linux
+          sandboxFallback: true
+          ephemeralStorage: 100Gi
   actions:
     gradientUrl: https://gradient.example.com
     team: platform

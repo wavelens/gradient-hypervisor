@@ -110,6 +110,8 @@ pub struct Pool {
     pub cpu: Option<String>,
     #[serde(default)]
     pub memory: Option<String>,
+    #[serde(default = "default_pool_ephemeral_storage")]
+    pub ephemeral_storage: String,
     #[serde(default)]
     pub node_selector: BTreeMap<String, String>,
     #[serde(default)]
@@ -118,6 +120,10 @@ pub struct Pool {
     pub privileged: bool,
     #[serde(default)]
     pub extended_resource_requests: BTreeMap<String, String>,
+    #[serde(default)]
+    pub sandbox_fallback: bool,
+    #[serde(default)]
+    pub host_users: bool,
     #[serde(default)]
     pub pod_options: PodOptions,
 }
@@ -183,6 +189,10 @@ fn default_pool_system_features() -> Vec<String> {
     ["benchmark", "big-parallel", "nixos-test"]
         .map(String::from)
         .to_vec()
+}
+
+fn default_pool_ephemeral_storage() -> String {
+    "50Gi".into()
 }
 
 fn default_service_account_token() -> PathBuf {
