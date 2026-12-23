@@ -1,8 +1,9 @@
 use crate::config::pod_options::{PEERS_DIR, PEERS_VOLUME, STATE_DIR, STATE_VOLUME};
-use crate::config::{Kubernetes, Pool, WorkerCapabilities};
+use crate::config::{Connection, Kubernetes, Pool};
 use crate::kubernetes::client::Pod;
 use crate::launcher::Progress;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub const CONNECTION_LABEL: &str = "gradient.wavelens.io/connection";
@@ -18,17 +19,13 @@ const START_FAILURES: [&str; 5] = [
 ];
 
 pub struct WorkerPod<'a> {
-    pub connection: &'a str,
+    pub connection: &'a Connection,
     pub launch_id: Uuid,
     pub pool_name: &'a str,
     pub pool: &'a Pool,
     pub cluster: &'a Kubernetes,
     pub server_url: &'a str,
     pub worker_id: Uuid,
-    pub idle_timeout: u64,
-    pub max_lifetime: u64,
-    pub nix_config: Option<String>,
-    pub capabilities: WorkerCapabilities,
 }
 
 pub fn pod_name(launch_id: Uuid) -> String {
@@ -46,7 +43,7 @@ impl WorkerPod<'_> {
                 "labels": {
                     "app.kubernetes.io/name": "gradient-worker",
                     "app.kubernetes.io/managed-by": "gradient-autoscaler",
-                    CONNECTION_LABEL: self.connection,
+                    CONNECTION_LABEL: self.connection.name,
                     LAUNCH_LABEL: self.launch_id.to_string(),
                     POOL_LABEL: self.pool_name,
                 },
@@ -55,8 +52,8 @@ impl WorkerPod<'_> {
                 "restartPolicy": "Never",
                 "automountServiceAccountToken": false,
                 "enableServiceLinks": false,
-                "activeDeadlineSeconds": self.max_lifetime + GRACE_SECONDS,
-                "nodeSelector": self.pool.node_selector,
+                "activeDeadlineSeconds": self.connection.max_lifetime + GRACE_SECONDS,
+                "nodeSelector": self.required_node_labels(),
                 "tolerations": self.pool.tolerations,
                 "imagePullSecrets": self.cluster.image_pull_secrets.iter()
                     .map(|secret| json!({ "name": secret }))
@@ -91,6 +88,7 @@ impl WorkerPod<'_> {
     }
 
     fn env(&self) -> Vec<Value> {
+        let capabilities = &self.connection.worker_capabilities;
         let mut env = vec![
             ("GRADIENT_WORKER_SERVER_URL", self.server_url.to_owned()),
             ("GRADIENT_WORKER_ID", self.worker_id.to_string()),
@@ -98,23 +96,23 @@ impl WorkerPod<'_> {
             ("GRADIENT_WORKER_BASE_DIR", STATE_DIR.to_owned()),
             (
                 "GRADIENT_WORKER_CAPABILITIES_BUILD",
-                self.capabilities.build.to_string(),
+                capabilities.build.to_string(),
             ),
             (
                 "GRADIENT_WORKER_CAPABILITIES_NETWORK",
-                self.capabilities.network.to_string(),
+                capabilities.network.to_string(),
             ),
             (
                 "GRADIENT_WORKER_CAPABILITIES_SECRETS",
-                self.capabilities.secrets.to_string(),
+                capabilities.secrets.to_string(),
             ),
             (
                 "GRADIENT_WORKER_CAPABILITIES_EXEC",
-                self.capabilities.exec.to_string(),
+                capabilities.exec.to_string(),
             ),
             (
                 "GRADIENT_WORKER_CAPABILITIES_EVAL",
-                self.capabilities.eval.to_string(),
+                capabilities.eval.to_string(),
             ),
             (
                 "GRADIENT_WORKER_BUILD_MAX_CONCURRENT",
@@ -122,15 +120,23 @@ impl WorkerPod<'_> {
             ),
             (
                 "GRADIENT_WORKER_IDLE_TIMEOUT",
-                self.idle_timeout.to_string(),
+                self.connection.idle_timeout.to_string(),
             ),
             (
                 "GRADIENT_WORKER_MAX_LIFETIME",
-                self.max_lifetime.to_string(),
+                self.connection.max_lifetime.to_string(),
             ),
+            (
+                "GRADIENT_WORKER_SYSTEM_ARCHITECTURES",
+                self.pool.system.clone(),
+            ),
+            ("NIX_CONFIG", self.build_nix_config()),
         ];
-        if let Some(nix_config) = &self.nix_config {
-            env.push(("NIX_CONFIG", nix_config.clone()));
+        if !self.pool.features.is_empty() {
+            env.push((
+                "GRADIENT_WORKER_SYSTEM_FEATURES",
+                self.pool.features.join(","),
+            ));
         }
 
         let mut env: Vec<Value> = env
@@ -139,6 +145,33 @@ impl WorkerPod<'_> {
             .collect();
         env.extend(self.pool.pod_options.env.iter().map(|var| json!(var)));
         env
+    }
+
+    fn build_nix_config(&self) -> String {
+        [
+            ("system-features", &self.pool.features),
+            ("extra-substituters", &self.connection.worker_substituters),
+            (
+                "extra-trusted-public-keys",
+                &self.connection.worker_trusted_public_keys,
+            ),
+        ]
+        .map(|(setting, values)| format!("{setting} = {}", values.join(" ")))
+        .join("\n")
+    }
+
+    fn required_node_labels(&self) -> BTreeMap<&str, &str> {
+        let architecture = match self.pool.system.as_str() {
+            "x86_64-linux" => Some("amd64"),
+            "aarch64-linux" => Some("arm64"),
+            _ => None,
+        };
+        let configured = self.pool.node_selector.iter();
+        architecture
+            .map(|value| ("kubernetes.io/arch", value))
+            .into_iter()
+            .chain(configured.map(|(name, value)| (name.as_str(), value.as_str())))
+            .collect()
     }
 
     fn resources(&self) -> Value {
@@ -150,6 +183,11 @@ impl WorkerPod<'_> {
         if let Some(memory) = &self.pool.memory {
             requests.insert("memory".into(), json!(memory));
             limits.insert("memory".into(), json!(memory));
+        }
+
+        for (name, quantity) in &self.pool.extended_resource_requests {
+            requests.insert(name.clone(), json!(quantity));
+            limits.insert(name.clone(), json!(quantity));
         }
 
         json!({ "requests": requests, "limits": limits })
@@ -173,18 +211,6 @@ pub fn peers_secret(pod: &Pod, team: Uuid, token: &str) -> Value {
         "type": "Opaque",
         "stringData": { "peers": format!("{team}:{token}\n") },
     })
-}
-
-pub fn nix_config(substituters: &[String], trusted_public_keys: &[String]) -> Option<String> {
-    if substituters.is_empty() && trusted_public_keys.is_empty() {
-        return None;
-    }
-
-    Some(format!(
-        "extra-substituters = {}\nextra-trusted-public-keys = {}",
-        substituters.join(" "),
-        trusted_public_keys.join(" ")
-    ))
 }
 
 pub fn progress_of(pod: Option<&Pod>) -> Progress {
@@ -214,16 +240,31 @@ pub fn progress_of(pod: Option<&Pod>) -> Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
-    fn cluster() -> Kubernetes {
+    fn connection() -> Connection {
         serde_json::from_value(json!({
+            "name": "ops",
+            "gradientUrl": "https://gradient.example.com",
+            "team": "ops",
+            "apiKeyFile": "/k",
+            "workerSubstituters": ["https://cache.example.com"],
+            "maxLifetime": 3600,
+            "kubernetes": cluster_fields(),
+        }))
+        .unwrap()
+    }
+
+    fn cluster_fields() -> Value {
+        json!({
             "namespace": "ci",
             "image": "registry.example.com/gradient-worker:2.0.0",
             "imagePullSecrets": ["registry"],
             "pools": { "x86": { "system": "x86_64-linux" } },
-        }))
-        .unwrap()
+        })
+    }
+
+    fn cluster() -> Kubernetes {
+        serde_json::from_value(cluster_fields()).unwrap()
     }
 
     fn pool() -> Pool {
@@ -232,27 +273,24 @@ mod tests {
             "features": ["kvm"],
             "cpu": "4",
             "memory": "16Gi",
-            "nodeSelector": { "kubernetes.io/arch": "amd64" },
+            "nodeSelector": { "builders": "true" },
             "tolerations": [{ "key": "builders", "operator": "Exists" }],
             "privileged": true,
         }))
         .unwrap()
     }
 
-    fn worker_pod<'a>(cluster: &'a Kubernetes, pool: &'a Pool) -> WorkerPod<'a> {
+    fn manifest_of(pool: &Pool) -> Value {
         WorkerPod {
-            connection: "ops",
+            connection: &connection(),
             launch_id: Uuid::nil(),
             pool_name: "x86",
             pool,
-            cluster,
+            cluster: &cluster(),
             server_url: "wss://gradient.example.com/proto",
             worker_id: Uuid::from_u128(7),
-            idle_timeout: 120,
-            max_lifetime: 3600,
-            nix_config: nix_config(&["https://cache.example.com".into()], &[]),
-            capabilities: WorkerCapabilities::default(),
         }
+        .manifest()
     }
 
     fn env_of(manifest: &Value) -> BTreeMap<String, String> {
@@ -283,15 +321,18 @@ mod tests {
 
     #[test]
     fn pod_runs_once_on_the_pool_and_reads_its_token_from_the_secret() {
-        let (cluster, pool) = (cluster(), pool());
-        let manifest = worker_pod(&cluster, &pool).manifest();
+        let pool = pool();
+        let manifest = manifest_of(&pool);
         let spec = &manifest["spec"];
         let container = &spec["containers"][0];
         let env = env_of(&manifest);
 
         assert_eq!(spec["restartPolicy"], "Never");
         assert_eq!(spec["automountServiceAccountToken"], false);
-        assert_eq!(spec["nodeSelector"]["kubernetes.io/arch"], "amd64");
+        assert_eq!(
+            spec["nodeSelector"],
+            json!({ "builders": "true", "kubernetes.io/arch": "amd64" })
+        );
         assert_eq!(spec["tolerations"][0]["key"], "builders");
         assert_eq!(spec["imagePullSecrets"], json!([{ "name": "registry" }]));
         assert_eq!(container["securityContext"]["privileged"], true);
@@ -332,17 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn pod_without_substituters_gets_no_nix_config() {
-        let (cluster, pool) = (cluster(), pool());
-        let manifest = WorkerPod {
-            nix_config: nix_config(&[], &[]),
-            ..worker_pod(&cluster, &pool)
-        }
-        .manifest();
-        assert!(!env_of(&manifest).contains_key("NIX_CONFIG"));
-    }
-
-    #[test]
     fn progress_follows_the_pod_phase() {
         let cases = [
             (
@@ -365,8 +395,8 @@ mod tests {
 
     #[test]
     fn pod_options_append_to_generated_volumes_mounts_and_environment() {
-        let (cluster, mut pool) = (cluster(), pool());
-        let baseline = worker_pod(&cluster, &pool).manifest();
+        let mut pool = pool();
+        let baseline = manifest_of(&pool);
         pool.pod_options = serde_json::from_value(json!({
             "volumes": [
                 {"name": "fetch-auth", "secret": {"secretName": "tenant-fetch-auth"}},
@@ -379,7 +409,7 @@ mod tests {
             ]
         })).unwrap();
         pool.pod_options.validate().unwrap();
-        let manifest = worker_pod(&cluster, &pool).manifest();
+        let manifest = manifest_of(&pool);
         for (path, expected) in [
             (
                 "/spec/volumes",
@@ -413,8 +443,8 @@ mod tests {
 
     #[test]
     fn all_generated_environment_fields_are_protected_by_config_validation() {
-        let (cluster, pool) = (cluster(), pool());
-        let manifest = worker_pod(&cluster, &pool).manifest();
+        let pool = pool();
+        let manifest = manifest_of(&pool);
         for env in manifest["spec"]["containers"][0]["env"].as_array().unwrap() {
             let options: crate::config::pod_options::PodOptions =
                 serde_json::from_value(json!({"env": [env]})).unwrap();
@@ -427,12 +457,44 @@ mod tests {
 
     #[test]
     fn pod_enforces_the_pool_build_slots() {
-        let (cluster, mut pool) = (cluster(), pool());
+        let mut pool = pool();
         pool.max_jobs = 2;
-        let manifest = worker_pod(&cluster, &pool).manifest();
+        let manifest = manifest_of(&pool);
         assert_eq!(
             env_of(&manifest)["GRADIENT_WORKER_BUILD_MAX_CONCURRENT"],
             "2"
         );
+    }
+
+    #[test]
+    fn worker_and_nix_get_the_system_and_features_of_the_pool() {
+        let mut pool = pool();
+        pool.features = vec!["cuda".into(), "kvm".into()];
+        let env = env_of(&manifest_of(&pool));
+
+        assert_eq!(env["GRADIENT_WORKER_SYSTEM_ARCHITECTURES"], "x86_64-linux");
+        assert_eq!(env["GRADIENT_WORKER_SYSTEM_FEATURES"], "cuda,kvm");
+        assert!(env["NIX_CONFIG"].contains("system-features = cuda kvm"));
+    }
+
+    #[test]
+    fn node_selector_of_the_pool_wins_over_the_default_architecture() {
+        let mut pool = pool();
+        pool.node_selector = BTreeMap::from([("kubernetes.io/arch".into(), "custom".into())]);
+        let manifest = manifest_of(&pool);
+        assert_eq!(
+            manifest["spec"]["nodeSelector"],
+            json!({ "kubernetes.io/arch": "custom" })
+        );
+    }
+
+    #[test]
+    fn pod_requests_the_extended_resources_of_the_pool() {
+        let mut pool = pool();
+        pool.extended_resource_requests =
+            BTreeMap::from([("devices.kubevirt.io/kvm".into(), "1".into())]);
+        let resources = manifest_of(&pool)["spec"]["containers"][0]["resources"].take();
+        assert_eq!(resources["requests"]["devices.kubevirt.io/kvm"], "1");
+        assert_eq!(resources["limits"]["devices.kubevirt.io/kvm"], "1");
     }
 }

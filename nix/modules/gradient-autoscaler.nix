@@ -60,11 +60,12 @@ let
 
       features = mkOption {
         type = types.listOf types.str;
-        default = [ ];
-        example = [ "big-parallel" "kvm" ];
+        default = [ "benchmark" "big-parallel" "nixos-test" ];
+        example = [ "benchmark" "big-parallel" "nixos-test" "kvm" ];
         description = ''
-          Nix system features the pods of this pool offer.
-          `kvm` needs {option}`${option "kubernetes.pools.<pool>.privileged"}` or a device plugin.
+          Nix system features that pods in this pool provide. Workers report this list unchanged to Gradient.
+          A pod can provide feature `kvm` only with option {option}`${option "kubernetes.pools.<pool>.privileged"}`,
+          or with a resource for {file}`/dev/kvm` in option {option}`${option "kubernetes.pools.<pool>.extendedResourceRequests"}`.
         '';
       };
 
@@ -88,11 +89,24 @@ let
         description = "Memory request and limit of each pod, in Kubernetes quantity notation.";
       };
 
+      extendedResourceRequests = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        example = { "devices.kubevirt.io/kvm" = "1"; };
+        description = ''
+          Extended Kubernetes resources that each pod requests, by resource name.
+          With a device plugin for {file}`/dev/kvm` a pool can offer `kvm` without `privileged`.
+        '';
+      };
+
       nodeSelector = mkOption {
         type = types.attrsOf types.str;
         default = { };
-        example = { "kubernetes.io/arch" = "amd64"; };
-        description = "Node labels a node needs to run pods of this pool.";
+        example = { "node-pool" = "builders"; };
+        description = ''
+          Labels that nodes need to run pods in this pool.
+          The default for label `kubernetes.io/arch` is the processor architecture of the option `system` for this pool.
+        '';
       };
 
       tolerations = mkOption {
@@ -123,12 +137,18 @@ let
             volumeMounts = mkOption {
               type = types.listOf (types.attrsOf jsonFormat.type);
               default = [ ];
-              description = "Additional Kubernetes VolumeMount objects that do not overlap other mounts or reserved paths.";
+              description = ''
+                Additional VolumeMount objects from the Kubernetes API.
+                These mounts can't overlap each other, the autoscaler mounts, or the paths {file}`/bin`, {file}`/etc`, {file}`/nix`.
+              '';
             };
             env = mkOption {
               type = types.listOf (types.attrsOf jsonFormat.type);
               default = [ ];
-              description = "Additional Kubernetes EnvVar objects, excluding autoscaler-controlled settings.";
+              description = ''
+                Additional EnvVar objects for Kubernetes. The `GRADIENT_WORKER_` and `NIX_` prefixes belong to the autoscaler,
+                so the option doesn't accept any name that starts with them.
+              '';
             };
           };
         };
@@ -190,7 +210,7 @@ let
         example = literalExpression ''
           {
             x86 = { system = "x86_64-linux"; features = [ "big-parallel" ]; cpu = "8"; memory = "32Gi"; };
-            arm = { system = "aarch64-linux"; nodeSelector."kubernetes.io/arch" = "arm64"; };
+            arm.system = "aarch64-linux";
           }
         '';
         description = ''

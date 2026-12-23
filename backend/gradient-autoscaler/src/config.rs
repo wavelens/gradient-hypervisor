@@ -102,7 +102,7 @@ pub struct Kubernetes {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Pool {
     pub system: String,
-    #[serde(default)]
+    #[serde(default = "default_pool_system_features")]
     pub features: Vec<String>,
     #[serde(default = "default_pool_max_jobs")]
     pub max_jobs: u32,
@@ -116,6 +116,8 @@ pub struct Pool {
     pub tolerations: Vec<serde_json::Value>,
     #[serde(default)]
     pub privileged: bool,
+    #[serde(default)]
+    pub extended_resource_requests: BTreeMap<String, String>,
     #[serde(default)]
     pub pod_options: PodOptions,
 }
@@ -175,6 +177,12 @@ fn default_max_lifetime() -> u64 {
 
 fn default_pool_max_jobs() -> u32 {
     4
+}
+
+fn default_pool_system_features() -> Vec<String> {
+    ["benchmark", "big-parallel", "nixos-test"]
+        .map(String::from)
+        .to_vec()
 }
 
 fn default_service_account_token() -> PathBuf {
@@ -266,12 +274,25 @@ impl Kubernetes {
         }
 
         for (label, pool) in &self.pools {
+            if pool.features.iter().any(|feature| feature == "kvm") && !pool.allows_kvm() {
+                bail!(
+                    "connection {connection}: pool {label}: Use privileged or an extended resource with a /kvm suffix for the kvm feature."
+                );
+            }
+
             pool.pod_options.validate().map_err(|error| {
                 anyhow::anyhow!("connection {connection}: pool {label}: podOptions: {error:#}")
             })?;
         }
 
         Ok(self)
+    }
+}
+
+impl Pool {
+    fn allows_kvm(&self) -> bool {
+        let mut resources = self.extended_resource_requests.keys();
+        self.privileged || resources.any(|name| name.ends_with("/kvm"))
     }
 }
 
@@ -348,7 +369,7 @@ mod tests {
                     "\"system\":\"x86_64-linux\"",
                     "\"system\":\"x86_64-linux\",\"podOptions\":{\"env\":[{\"name\":\"GRADIENT_WORKER_ID\",\"value\":\"override\"}]}",
                 ),
-                "controlled by the autoscaler",
+                "belong to the autoscaler",
             ),
         ] {
             assert!(error_of(&connection("a", &launcher)).contains(message));
@@ -424,5 +445,37 @@ mod tests {
             r#""system":"x86_64-linux","maxJobs":0"#,
         );
         assert!(error_of(&connection("a", &zero)).contains("maxJobs must be greater than zero"));
+    }
+
+    fn pool_with(fields: &str) -> String {
+        KUBERNETES.replace(
+            r#""system":"x86_64-linux""#,
+            &format!(r#""system":"x86_64-linux",{fields}"#),
+        )
+    }
+
+    #[test]
+    fn kvm_feature_needs_access_to_the_kvm_device() {
+        let error = error_of(&connection("a", &pool_with(r#""features":["kvm"]"#)));
+        assert!(error.contains("kvm"), "{error}");
+        for access in [
+            r#""privileged":true"#,
+            r#""extendedResourceRequests":{"devices.kubevirt.io/kvm":"1"}"#,
+        ] {
+            let pool = pool_with(&format!(r#""features":["kvm"],{access}"#));
+            Config::parse(&with_connections(&connection("a", &pool))).unwrap();
+        }
+    }
+
+    #[test]
+    fn pools_offer_the_standard_linux_features_by_default() {
+        let config = Config::parse(&with_connections(&connection("a", KUBERNETES))).unwrap();
+        let LauncherConfig::Kubernetes(kubernetes) = &config.connections[0].launcher else {
+            panic!("no kubernetes launcher");
+        };
+        assert_eq!(
+            kubernetes.pools["x86"].features,
+            ["benchmark", "big-parallel", "nixos-test"]
+        );
     }
 }
