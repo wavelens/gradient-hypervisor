@@ -1,4 +1,3 @@
-use crate::events::learn_profile;
 use crate::github::events::{WorkflowJobEvent, WorkflowRunEvent, on_workflow_job, on_workflow_run};
 use crate::github::oidc::{AUDIENCE, OidcVerifier, VerifyError};
 use crate::github::swap::{SwapError, SwapRequest, swap};
@@ -155,11 +154,7 @@ async fn token_swap(
         }
     };
     match swap(&svc, &claims, request.launch_id).await {
-        Ok(response) => {
-            let learner = svc.clone();
-            tokio::spawn(async move { learn_profile(&learner, request.launch_id).await });
-            Json(response).into_response()
-        }
+        Ok(response) => Json(response).into_response(),
         Err(SwapError::Failed(error)) => {
             tracing::error!(connection = %name, "token swap: {error:#}");
             StatusCode::BAD_GATEWAY.into_response()

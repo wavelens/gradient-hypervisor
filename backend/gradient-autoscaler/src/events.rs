@@ -4,19 +4,7 @@ use crate::rest::status_of;
 use crate::service::ConnectionService;
 use crate::state::{Launch, LaunchState};
 use reqwest::StatusCode;
-use std::time::Duration;
 use uuid::Uuid;
-
-const LEARN_INTERVAL: Duration = Duration::from_secs(10);
-
-pub async fn advance(
-    svc: &ConnectionService,
-    launch: &Launch,
-    to: LaunchState,
-) -> anyhow::Result<()> {
-    svc.state.advance_launch(launch.id, to).await?;
-    Ok(())
-}
 
 pub async fn finish_launch(svc: &ConnectionService, launch: &Launch) -> anyhow::Result<()> {
     let Some(launch) = svc.state.launch(&svc.conn.name, launch.id).await? else {
@@ -72,22 +60,6 @@ pub async fn delete_worker(svc: &ConnectionService, launch: &Launch) -> anyhow::
     }
 }
 
-pub async fn learn_profile(svc: &ConnectionService, launch_id: Uuid) {
-    let attempts = (svc.conn.max_lifetime + 600) / LEARN_INTERVAL.as_secs();
-    for _ in 0..attempts {
-        tokio::time::sleep(LEARN_INTERVAL).await;
-        match svc.state.launch(&svc.conn.name, launch_id).await {
-            Ok(Some(launch)) if launch.state < LaunchState::Connected => {}
-            Ok(_) => return,
-            Err(error) => tracing::warn!(connection = %svc.conn.name, "reading launch: {error:#}"),
-        }
-
-        if let Err(error) = record_connected_workers(svc).await {
-            tracing::warn!(connection = %svc.conn.name, "reading team workers: {error:#}");
-        }
-    }
-}
-
 pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result<()> {
     let waiting: Vec<Launch> = svc
         .state
@@ -103,11 +75,18 @@ pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result
     let workers = svc.gradient.team_workers(&svc.conn.team).await?;
     for launch in waiting {
         let worker_id = launch.worker_id.map(|id| id.to_string());
-        let live = workers
+        let Some(live) = workers
             .iter()
             .find(|worker| Some(&worker.worker_id) == worker_id.as_ref())
-            .and_then(|worker| worker.live.clone());
-        if let Some(live) = live {
+            .and_then(|worker| worker.live.clone())
+        else {
+            continue;
+        };
+        if svc.conn.worker_capabilities.build {
+            if live.architectures.is_empty() {
+                continue;
+            }
+
             let profile = Profile {
                 systems: live.architectures,
                 features: live.system_features,
@@ -117,11 +96,12 @@ pub async fn record_connected_workers(svc: &ConnectionService) -> anyhow::Result
             svc.state
                 .put_profile(&svc.conn.name, &launch.label, &profile)
                 .await?;
-            svc.state
-                .advance_launch(launch.id, LaunchState::Connected)
-                .await?;
             tracing::info!(connection = %svc.conn.name, label = %launch.label, ?profile, "worker connected; profile learned");
         }
+
+        svc.state
+            .advance_launch(launch.id, LaunchState::Connected)
+            .await?;
     }
 
     Ok(())

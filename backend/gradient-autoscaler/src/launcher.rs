@@ -3,7 +3,6 @@ use crate::kinds::Kind;
 use crate::kubernetes::KubernetesLauncher;
 use crate::service::ConnectionService;
 use crate::state::Launch;
-use std::sync::Arc;
 
 pub enum Launcher {
     GitHub(GitHubLauncher),
@@ -46,11 +45,7 @@ impl Launcher {
         }
     }
 
-    pub async fn launch(
-        &self,
-        svc: &Arc<ConnectionService>,
-        kinds: &[&Kind],
-    ) -> anyhow::Result<()> {
+    pub async fn launch(&self, svc: &ConnectionService, kinds: &[&Kind]) -> anyhow::Result<()> {
         match self {
             Launcher::GitHub(github) => github.launch(svc, kinds).await,
             Launcher::Kubernetes(kubernetes) => kubernetes.launch(svc, kinds).await,
