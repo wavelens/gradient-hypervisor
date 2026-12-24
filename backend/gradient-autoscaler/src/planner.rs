@@ -45,6 +45,7 @@ pub enum WaitingWorkKind {
     Network,
     Secrets,
     Evaluation,
+    Exec,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +162,7 @@ impl WorkerCapabilities {
             WaitingWorkKind::Network => self.network,
             WaitingWorkKind::Secrets => self.network && self.secrets,
             WaitingWorkKind::Evaluation => self.eval,
+            WaitingWorkKind::Exec => self.exec,
         }
     }
 }
@@ -183,6 +185,7 @@ impl ConnectionPlanInput {
             (demand.network, WaitingWorkKind::Network),
             (demand.secrets, WaitingWorkKind::Secrets),
             (demand.eval, WaitingWorkKind::Evaluation),
+            (demand.exec, WaitingWorkKind::Exec),
         ] {
             if count > 0 {
                 kinds.push(kind);
@@ -527,6 +530,19 @@ mod tests {
         let mut offline = github(demand);
         offline.capabilities.network = false;
         assert_eq!(plan(&[offline], true), Plan::default());
+    }
+
+    #[test]
+    fn exec_jobs_need_a_worker_with_exec() {
+        let mut input = github(TeamDemand {
+            exec: 1,
+            ..TeamDemand::default()
+        });
+        input.capabilities.exec = false;
+        assert_eq!(plan(&[input.clone()], true), Plan::default());
+
+        input.capabilities.exec = true;
+        assert_eq!(launches(&plan(&[input], true)), [(0, "ubuntu-latest")]);
     }
 
     #[test]
