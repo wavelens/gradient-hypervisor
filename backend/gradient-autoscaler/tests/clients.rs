@@ -31,7 +31,7 @@ fn inputs() -> DispatchInputs {
         autoscaler_url: "https://scaler.example.com".into(),
         connection: "ops".into(),
         launch_id: Uuid::nil(),
-        worker_flake: "github:wavelens/gradient/v2.1.1#gradient".into(),
+        worker_flake: "github:wavelens/gradient/v2.1.2#gradient".into(),
         enable_exec: false,
         idle_timeout: 120,
         max_lifetime: 18000,
