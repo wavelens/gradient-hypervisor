@@ -55,7 +55,7 @@ Starts temporary Gradient team workers when connected workers cannot handle wait
 
 ```sh
 nix build .#gradient-worker-image
-skopeo copy docker-archive:result docker://registry.example.com/gradient-worker:2.1.1
+skopeo copy docker-archive:result docker://registry.example.com/gradient-worker:2.1.2
 ```
 
 The worker image uses the `gradient` flake input. Match it to the server version, or build an image for another Gradient package with `lib.mkWorkerImage { pkgs, gradient, gradient-nix }`.
@@ -97,7 +97,7 @@ helm install autoscaler ./helm/gradient-autoscaler -f values.yaml
                 apiServer = "https://k8s.example.com:6443";
                 tokenFile = "/run/secrets/kubernetes-token";
                 namespace = "gradient-workers";
-                image = "registry.example.com/gradient-worker:2.1.1";
+                image = "registry.example.com/gradient-worker:2.1.2";
                 pools.x86 = { system = "x86_64-linux"; cpu = "8"; memory = "32Gi"; };
               };
             };

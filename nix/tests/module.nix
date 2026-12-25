@@ -17,7 +17,7 @@ let
             kubernetes = {
               tokenFile = "/run/secrets/kubernetes-token";
               namespace = "gradient-workers";
-              image = "registry.example.com/gradient-worker:2.1.1";
+              image = "registry.example.com/gradient-worker:2.1.2";
               pools.x86 = {
                 system = "x86_64-linux";
                 podOptions = {

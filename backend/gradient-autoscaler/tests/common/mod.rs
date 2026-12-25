@@ -77,7 +77,7 @@ pub fn github_actions(repository: &str) -> GitHubActions {
         token_file: PathBuf::from("/g"),
         repository: repository.into(),
         allowed_kinds: vec!["ubuntu-latest".into(), "ubuntu-24.04-arm".into()],
-        worker_flake: Some("github:wavelens/gradient/v2.1.1#gradient".into()),
+        worker_flake: Some("github:wavelens/gradient/v2.1.2#gradient".into()),
         allow_edited_workflow_file: false,
         allow_public_repo: false,
     }
@@ -86,7 +86,7 @@ pub fn github_actions(repository: &str) -> GitHubActions {
 pub fn kubernetes() -> Kubernetes {
     serde_json::from_value(json!({
         "namespace": "ci",
-        "image": "registry.example.com/gradient-worker:2.1.1",
+        "image": "registry.example.com/gradient-worker:2.1.2",
         "pools": {
             "arm": { "system": "aarch64-linux", "memory": "8Gi" },
             "x86": { "system": "x86_64-linux", "features": ["kvm"], "cpu": "4", "privileged": true },

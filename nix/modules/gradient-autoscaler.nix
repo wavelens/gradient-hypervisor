@@ -41,7 +41,7 @@ let
       workerFlake = mkOption {
         type = types.nullOr types.str;
         default = null;
-        example = "github:wavelens/gradient/v2.1.1#gradient";
+        example = "github:wavelens/gradient/v2.1.2#gradient";
         description = ''
           Flake reference of the package providing {command}`gradient-worker` on the runner.
           `null` picks the release tag matching the version the Gradient server reports.
@@ -249,7 +249,7 @@ let
 
       image = mkOption {
         type = types.str;
-        example = "registry.example.com/gradient-worker:2.1.1";
+        example = "registry.example.com/gradient-worker:2.1.2";
         description = ''
           Container image of the worker pods, for example built from the `gradient-worker-image` package.
           Match its Gradient version to the server.
