@@ -37,7 +37,7 @@ let
   '';
 
   nixConf = writeTextDir "etc/nix/nix.conf" ''
-    experimental-features = nix-command flakes
+    experimental-features = nix-command flakes git-hashing
     build-users-group = nixbld
     sandbox-fallback = false
     max-jobs = auto
